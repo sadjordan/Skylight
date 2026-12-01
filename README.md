@@ -14,6 +14,14 @@ In-progress:
 - Refactor Command System
     - Current if-else system is getting lengthy
     - Command registry system
+- Quality of Life and other improvements:
+    - A help function because I can barely remember all the function keywords and I made this thing
+    - Delete songs
+    - Background or automated lyrics extraction to compensate for lyrics.ovh
+    - Ability to speed up/ slow down songs
+    - Duplication detection
+    - Add playlist description editing
+    - Utilize the newly added meta-data fields
 
 
 ———————————————————————————————————————————————————————————————————————————————————————————
@@ -21,14 +29,7 @@ Future features:
 
 - Chrome extension to analyse Youtube Music song choices
 
-- Quality of Life and other improvements:
-    - A help function because I can barely remember all the function keywords and I made this thing
-    - Delete songs
-    - Background or automated lyrics extraction to compensate for lyrics.ovh
-    - Ability to speed up/ slow down songs
-    - Duplication detection
-    - Utilize the newly added meta-data fields
-    - Add playlist description editing
+
 
 - UI 
     - UI will be used to create playlists and offer playlist management services
