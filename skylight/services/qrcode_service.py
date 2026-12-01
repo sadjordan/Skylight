@@ -14,4 +14,3 @@ def create_qr_code(content: str | None) -> None:
     qr.add_data(content)
     qr.make()
     qr.print_ascii()
-

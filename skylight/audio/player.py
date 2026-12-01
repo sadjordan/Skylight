@@ -1,4 +1,4 @@
-"""Pygame-backed audio player and playback queue controller."""
+"""Pygame-backed audio player, queue controller, and playback telemetry."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from skylight.services.search import search_song, song_from_index
 
 
 class MusicPlayer:
-    """Controls ``pygame.mixer`` playback and manages queue progression."""
+    """Controls ``pygame.mixer`` playback, queue progression, and play/skip counts."""
 
     def __init__(
         self,
@@ -27,6 +27,7 @@ class MusicPlayer:
         self.state = state
         self.song_repo = song_repo
         self.playlist_repo = playlist_repo
+        self._skip_requested: bool = False
 
     async def play_song(self, song_path: str) -> None:
         """Load and start playing an audio file via ``pygame.mixer``."""
@@ -39,38 +40,51 @@ class MusicPlayer:
             print(f"Error playing audio: {exc}")
 
     def load_playlist_queue(self) -> None:
-        """Populate ``state.song_dict`` and ``state.num_songs`` from the active playlist."""
-        self.song_repo.database_check(
-            self.config.default_directory, self.state.num_songs
-        )
+        """Sync ``music/``, populate ``state.song_dict``, and record playlist access."""
+        self.song_repo.sync_directory(self.config.default_directory)
+        self.playlist_repo.record_playlist_switch(self.state.playlist)
         file_dirs = self.playlist_repo.get_playlist_song_paths(
             self.state.playlist
         )
 
+        self.state.song_dict = {}
         self.state.num_songs = len(file_dirs)
         prefix_len = len(self.config.default_directory + "/")
         for queue_order, song_dir in enumerate(file_dirs):
-            self.state.song_dict[queue_order] = (
-                song_dir[prefix_len:].strip(),
-                song_dir,
+            display_name = (
+                song_dir[prefix_len:].strip()
+                if song_dir.startswith(self.config.default_directory + "/")
+                else song_dir.strip()
             )
+            self.state.song_dict[queue_order] = (display_name, song_dir)
 
         print("Queue: ")
-        for song_num in range(1, self.state.num_songs + 1):
-            print(f"    {song_num}. {self.state.song_dict[song_num - 1][0]}")
+        if self.state.num_songs == 0:
+            print("    (empty playlist)")
+        else:
+            for song_num in range(1, self.state.num_songs + 1):
+                print(
+                    f"    {song_num}. {self.state.song_dict[song_num - 1][0]}"
+                )
         print()
 
     async def run_loop(self) -> None:
         """Run the main async playback loop until reload is triggered."""
         self.load_playlist_queue()
 
+        while self.state.num_songs == 0:
+            if self.state.reload:
+                self.state.reset()
+                return
+            await asyncio.sleep(0.2)
+
         while True:
             if self.state.debug:
                 print(self.state.num_songs)
-            if self.state.count >= self.state.num_songs:
-                self.state.count = self.state.count % self.state.num_songs
+            self.state.bounds_check()
 
             current_name, current_path = self.state.song_dict[self.state.count]
+            self._skip_requested = False
             print("Now playing: " + current_name)
             await self.play_song(current_path)
             if self.state.debug:
@@ -81,14 +95,30 @@ class MusicPlayer:
                     await asyncio.sleep(0.2)
                 elif pygame.mixer.music.get_busy():
                     await asyncio.sleep(0.2)
-                elif self.state.repeat:
-                    break
                 elif self.state.reload:
                     self.state.reset()
                     return
+                elif self.state.repeat:
+                    if not self._skip_requested:
+                        self.song_repo.increment_listened(current_path)
+                        self.playlist_repo.increment_playlist_songs_listened(
+                            self.state.playlist
+                        )
+                    break
                 else:
+                    if not self._skip_requested:
+                        self.song_repo.increment_listened(current_path)
+                        self.playlist_repo.increment_playlist_songs_listened(
+                            self.state.playlist
+                        )
                     self.state.count += 1
                     break
+
+    def _record_current_skip(self) -> None:
+        """Record a skip for the currently playing song if one is loaded."""
+        if 0 <= self.state.count < self.state.num_songs:
+            current_path = self.state.song_dict[self.state.count][1]
+            self.song_repo.increment_skipped(current_path)
 
     def toggle_pause(self) -> None:
         """Pause or unpause the currently playing track."""
@@ -100,12 +130,17 @@ class MusicPlayer:
             self.state.paused = False
 
     def skip_next(self) -> None:
-        """Stop the current track to advance to the next song."""
+        """Stop the current track, record a skip, and advance to the next song."""
+        self._skip_requested = True
+        self._record_current_skip()
         pygame.mixer.music.stop()
         self.state.paused = False
 
     def skip_previous(self) -> None:
         """Stop the current track and rewind the queue index to the previous song."""
+        if self.state.num_songs == 0:
+            return
+        self._skip_requested = True
         pygame.mixer.music.stop()
         if self.state.debug:
             print("count within j after stop(): " + str(self.state.count))
@@ -118,6 +153,10 @@ class MusicPlayer:
 
     def random_skip(self) -> None:
         """Jump forward by a random offset within the queue."""
+        if self.state.num_songs == 0:
+            return
+        self._skip_requested = True
+        self._record_current_skip()
         r_num = random.randint(0, self.state.num_songs)
         for _ in range(r_num):
             pygame.mixer.music.stop()
@@ -134,6 +173,9 @@ class MusicPlayer:
 
     def print_next_song(self) -> None:
         """Print the song scheduled immediately after the current track."""
+        if self.state.num_songs == 0:
+            print("Queue is empty.")
+            return
         self.state.bounds_check()
         count = self.state.count
         if count == self.state.num_songs - 1:
@@ -144,6 +186,9 @@ class MusicPlayer:
 
     def print_previous_song(self) -> None:
         """Print the song immediately before the current track."""
+        if self.state.num_songs == 0:
+            print("Queue is empty.")
+            return
         self.state.bounds_check()
         if self.state.count == -1:
             print("You just shuffled the playlist, unable to display previous song")
@@ -159,6 +204,9 @@ class MusicPlayer:
 
     def print_now_playing(self) -> None:
         """Print the currently playing track."""
+        if self.state.num_songs == 0:
+            print("Queue is empty.")
+            return
         if self.state.count == -1:
             print("You just shuffled the playlist, unable to display previous song")
             return
@@ -166,6 +214,9 @@ class MusicPlayer:
 
     def print_queue(self) -> None:
         """Print the current track followed by the upcoming queue."""
+        if self.state.num_songs == 0:
+            print("Queue is empty.")
+            return
         queue_count = self.state.count
         print(f"    Playing now: {self.state.song_dict[self.state.count][0]}")
         queue_count += 1
@@ -177,6 +228,9 @@ class MusicPlayer:
 
     def shuffle_queue(self) -> None:
         """Shuffle the queue in place and print the new upcoming order."""
+        if self.state.num_songs <= 1:
+            print("Not enough songs to shuffle.")
+            return
         self.state.bounds_check()
         song_list = list(self.state.song_dict.values())
         if self.state.debug:
@@ -201,24 +255,39 @@ class MusicPlayer:
             queue_count += 1
         self.state.count = 0
 
+    def _queue_metadata_map(self) -> dict[str, tuple[str | None, str | None]]:
+        paths = [self.state.song_dict[i][1] for i in range(self.state.num_songs)]
+        return self.song_repo.get_metadata_map_for_paths(paths)
+
     def play_by_query(self, song_query: str) -> None:
-        """Jump to a song by 1-based queue number or fuzzy title match."""
+        """Jump to a song by 1-based queue number or fuzzy title/metadata match."""
+        if self.state.num_songs == 0:
+            print("Queue is empty.")
+            return
+
         stripped = song_query.strip()
         if stripped.isdigit() and int(stripped) <= self.state.num_songs:
             match_idx = song_from_index(
                 song_query, self.state, output="index"
             )
             assert isinstance(match_idx, int)
+            self._skip_requested = True
+            self._record_current_skip()
             self.state.count = match_idx - 1
             pygame.mixer.music.stop()
             return
 
         match = search_song(
-            song_query, self.state, threshold=self.config.fuzzy_threshold
+            song_query,
+            self.state,
+            threshold=self.config.fuzzy_threshold,
+            metadata_map=self._queue_metadata_map(),
         )
         if match:
             for i in range(self.state.num_songs):
                 if self.state.song_dict[i][0] == match:
+                    self._skip_requested = True
+                    self._record_current_skip()
                     self.state.count = i - 1
                     pygame.mixer.music.stop()
                     break
@@ -227,6 +296,7 @@ class MusicPlayer:
 
     def request_reload(self) -> None:
         """Stop playback and flag the player loop to reload."""
+        self._skip_requested = True
         self.state.reload = True
         self.state.repeat = False
         pygame.mixer.music.stop()
@@ -234,4 +304,3 @@ class MusicPlayer:
     def stop_music(self) -> None:
         """Stop active ``pygame.mixer`` playback."""
         pygame.mixer.music.stop()
-

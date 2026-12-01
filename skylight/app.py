@@ -11,11 +11,13 @@ from skylight.commands import CommandContext, CommandRegistry, build_default_reg
 from skylight.config import AppConfig, PlayerState
 from skylight.db import Database, PlaylistRepository, SongRepository
 from skylight.services.downloader import YouTubeDownloader
+from skylight.services.duplicates import DuplicateDetector
 from skylight.services.lyrics import LyricsService
+from skylight.services.lyrics_worker import LyricsWorker
 
 
 class SkylightApp:
-    """Coordinates database initialization, playback, and CLI command handling."""
+    """Coordinates database setup, playback, background lyrics, and CLI dispatch."""
 
     def __init__(
         self,
@@ -37,11 +39,20 @@ class SkylightApp:
             song_repo=self.song_repo,
             playlist_repo=self.playlist_repo,
         )
+        self.duplicate_detector = DuplicateDetector(self.song_repo)
         self.downloader = YouTubeDownloader(
-            config=self.config, song_repo=self.song_repo
+            config=self.config,
+            song_repo=self.song_repo,
+            duplicate_detector=self.duplicate_detector,
         )
         self.lyrics_service = LyricsService(
             config=self.config, song_repo=self.song_repo
+        )
+        self.lyrics_worker = LyricsWorker(
+            state=self.state,
+            song_repo=self.song_repo,
+            lyrics_service=self.lyrics_service,
+            enabled=True,
         )
         self.registry = registry or build_default_registry()
 
@@ -57,6 +68,8 @@ class SkylightApp:
             downloader=self.downloader,
             lyrics_service=self.lyrics_service,
             registry=self.registry,
+            lyrics_worker=self.lyrics_worker,
+            duplicate_detector=self.duplicate_detector,
         )
 
     async def user_controls(self) -> None:
@@ -70,19 +83,25 @@ class SkylightApp:
                 break
 
     async def run(self) -> None:
-        """Run the persistent player + command loop across reloads."""
+        """Run the persistent player, CLI input, and background lyrics worker."""
         random.seed(time.time())
         self.db.initialize()
-        while True:
-            self.playlist_repo.universal_playlist()
-            await asyncio.gather(
-                self.player.run_loop(),
-                self.user_controls(),
-            )
+        print("Type 'help' or '?' to list all commands.\n")
+
+        worker_task = asyncio.create_task(self.lyrics_worker.run_loop())
+        try:
+            while True:
+                self.playlist_repo.universal_playlist()
+                await asyncio.gather(
+                    self.player.run_loop(),
+                    self.user_controls(),
+                )
+        finally:
+            self.lyrics_worker.stop()
+            await asyncio.gather(worker_task, return_exceptions=True)
 
 
 def main() -> None:
     """Entry point for running the Skylight CLI music player."""
     app = SkylightApp()
     asyncio.run(app.run())
-

@@ -30,6 +30,8 @@ class CommandContext:
     downloader: YouTubeDownloader
     lyrics_service: LyricsService
     registry: CommandRegistry
+    lyrics_worker: object | None = None
+    duplicate_detector: object | None = None
     should_break_input_loop: bool = False
     should_quit: bool = False
 
@@ -46,6 +48,7 @@ class CommandSpec:
     aliases: tuple[str, ...] = ()
     usage: str = ""
     description: str = ""
+    examples: tuple[str, ...] = ()
     category: str = "General"
     accepts_args: bool = False
     hidden: bool = False
@@ -95,6 +98,7 @@ class CommandRegistry:
         aliases: tuple[str, ...] = (),
         usage: str = "",
         description: str = "",
+        examples: tuple[str, ...] = (),
         category: str = "General",
         accepts_args: bool = False,
         hidden: bool = False,
@@ -108,6 +112,7 @@ class CommandRegistry:
                 aliases=aliases,
                 usage=usage or name,
                 description=description,
+                examples=examples,
                 category=category,
                 accepts_args=accepts_args,
                 hidden=hidden,
@@ -190,6 +195,10 @@ class CommandRegistry:
                 lines.append(
                     f"  {spec.usage:<32} {spec.description}{alias_str}"
                 )
+                if spec.examples:
+                    lines.append(
+                        f"    examples: {', '.join(spec.examples)}"
+                    )
             return "\n".join(lines)
 
         grouped: dict[str, list[CommandSpec]] = defaultdict(list)

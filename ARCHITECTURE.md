@@ -1,0 +1,125 @@
+# Skylight Architecture & Developer Reference
+
+> **Purpose:** Reference documentation for contributors and LLMs describing the package layout, module responsibilities, Command Registry architecture, database schema, and remaining edge cases.
+
+---
+
+## 1. Directory & File Structure
+
+```text
+Skylight/
+├── The_Skylight.py                  # Root entry point (thin wrapper calling skylight.app.main)
+├── music_player.sh                  # Shell launcher invoking The_Skylight.py
+├── ARCHITECTURE.md                  # This file: architecture, responsibilities, and bug log
+├── Documentation/                   # Version notes and historical design docs
+├── README.md                        # Feature list, roadmap, and notes
+├── requirements.txt                 # Python dependencies
+├── songs.db                         # SQLite database (allsongs & playlist tables)
+├── music/                           # Local MP3 audio storage directory
+├── skylight/
+│   ├── __init__.py                  # Package marker
+│   ├── config.py                    # Static AppConfig & mutable PlayerState dataclasses
+│   ├── cli_helpers.py               # Shared yes/no confirmation & $EDITOR helpers
+│   ├── app.py                       # SkylightApp composition root & asyncio loop
+│   ├── db/
+│   │   ├── __init__.py              # Exports Database, SongRepository, PlaylistRepository
+│   │   ├── database.py              # SQLite connection context manager, UTC helper, schema setup
+│   │   ├── song_repository.py       # allsongs CRUD, music/ sync, lyrics/metadata/stats queries
+│   │   └── playlist_repository.py   # playlist CRUD, ID list serialization, description editing, stats
+│   ├── audio/
+│   │   ├── __init__.py              # Exports MusicPlayer
+│   │   └── player.py                # pygame.mixer playback loop, queue controls, play/skip telemetry
+│   ├── services/
+│   │   ├── __init__.py              # Package marker
+│   │   ├── search.py                # RapidFuzz fuzzy search (filename + metadata) & queue index lookup
+│   │   ├── downloader.py            # YouTube search (VideosSearch), yt-dlp MP3 download, dup guard
+│   │   ├── duplicates.py            # Download duplicate check & SHA-256 / near-title library scanner
+│   │   ├── lyrics.py                # Keyless LRCLIB -> lyrics.ovh fallback chain & candidate lookup
+│   │   ├── lyrics_worker.py         # Auto-starting background asyncio worker for missing lyrics
+│   │   └── qrcode_service.py        # Terminal ASCII QR rendering
+│   └── commands/
+│       ├── __init__.py              # Exports CommandRegistry, CommandSpec, CommandContext, build_default_registry
+│       ├── registry.py              # Command matching, dispatch, and auto-generated `help`
+│       ├── playback_commands.py     # Playback & queue-inspection commands
+│       ├── playlist_commands.py     # Playlist management & `playlist info` commands
+│       ├── media_commands.py        # Download, lyrics (`reset`/`status`/`auto`/`retry`), `duplicates`, `info`, `stats top`, QR
+│       └── system_commands.py       # help, reload, quit, and hidden debug/legacy commands
+└── tests/
+    ├── __init__.py                  # Test package marker
+    ├── test_registry.py             # Unit tests for CommandRegistry & help formatting
+    ├── test_repositories.py         # Unit tests for Database, repositories, sync, descriptions, & stats
+    ├── test_player_and_search.py    # Unit tests for MusicPlayer & fuzzy/metadata search helpers
+    ├── test_lyrics.py               # Unit tests for keyless lyrics fallback, worker, & `lyrics reset`
+    └── test_duplicates.py           # Unit tests for duplicate detection & download duplicate guard
+```
+
+---
+
+## 2. File & Module Responsibilities
+
+### Root, Helpers & Composition
+- **[The_Skylight.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/The_Skylight.py)**: Canonical CLI entry point. Imports and executes `skylight.app.main()`.
+- **[skylight/app.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/app.py)**: Composition root (`SkylightApp`). Instantiates `AppConfig`, `PlayerState`, `Database`, repositories, services, `MusicPlayer`, `LyricsWorker`, and `CommandRegistry`; auto-starts `LyricsWorker` alongside `asyncio.gather(player.run_loop(), user_controls())`.
+- **[skylight/config.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/config.py)**: Defines immutable `AppConfig` and mutable `PlayerState`.
+- **[skylight/cli_helpers.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/cli_helpers.py)**: Shared `prompt_yes_no()` and `edit_text_in_editor()` (`$EDITOR` / `nano` / `vi` temp-file helper).
+
+### Database Layer (`skylight/db/`)
+- **[skylight/db/database.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/db/database.py)**: Owns `Database` (context-managed SQLite connections with `timeout=10.0`, `initialize()` schema creation, legacy `ensure_playlist_deleted_column()`) and `utc_now_str()` returning UTC `"%Y-%m-%d %H:%M:%S"`.
+- **[skylight/db/song_repository.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/db/song_repository.py)**: Owns `SongRepository` and `SongRecord`: `sync_directory()`, downloaded song insertion with metadata, lyrics + `error` tracking (`NULL`/`0`/`1`), `increment_listened()` / `increment_skipped()`, `get_song_record()`, `get_top_songs()`, and metadata lookup maps.
+- **[skylight/db/playlist_repository.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/db/playlist_repository.py)**: Owns `PlaylistRepository` and `PlaylistInfo`: CRUD, list-based `playlist_song` ID parsing/serialization with duplicate-add protection, replace/append/`$EDITOR` description editing, `record_playlist_switch()`, `increment_playlist_songs_listened()`, and `get_playlist_info()`.
+
+### Audio Layer (`skylight/audio/`)
+- **[skylight/audio/player.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/audio/player.py)**: Owns `MusicPlayer`. Wraps `pygame.mixer` calls, syncs `music/` and populates the queue on playlist load, handles empty playlists safely, and records `times_listened` / `last_listened_to` / `times_skipped` / `playlist_songs_listened`.
+
+### Services (`skylight/services/`)
+- **[skylight/services/search.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/search.py)**: Fuzzy matching via `rapidfuzz` across filenames and optional `"artist - song_name"` metadata, plus queue index resolution.
+- **[skylight/services/downloader.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/downloader.py)**: `YouTubeDownloader` with pre-download duplicate checks and automatic `artist_name` / `song_name` metadata extraction from `yt_dlp` info/title.
+- **[skylight/services/duplicates.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/duplicates.py)**: `DuplicateDetector`, YouTube video ID normalization, SHA-256 binary duplicate detection, and normalized near-title matching.
+- **[skylight/services/lyrics.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/lyrics.py)**: Keyless lyrics pipeline (`LRCLIB` -> `lyrics.ovh`), filename normalization, and multi-candidate lookup (`DuckDuckGo/Genius`, `LRCLIB search`, filename heuristic) for `lyrics reset`.
+- **[skylight/services/lyrics_worker.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/lyrics_worker.py)**: `LyricsWorker` background `asyncio` task that starts on launch, prioritizes the active track/queue, and backfills `allsongs` where `lyrics IS NULL AND error IS NULL`.
+- **[skylight/services/qrcode_service.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/qrcode_service.py)**: Renders terminal ASCII QR codes via `qrcode`.
+
+### Command Registry & Handlers (`skylight/commands/`)
+- **[skylight/commands/registry.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/registry.py)**: `CommandSpec` (with optional `examples`), `CommandContext`, and `CommandRegistry` with longest-trigger-first matching and auto-generated `help` / `help <topic>`.
+- **[skylight/commands/__init__.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/__init__.py)**: Exports `build_default_registry()`.
+- **[skylight/commands/playback_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/playback_commands.py)**: `pause` (` `, `k`), `next` (`l`), `prev` (`j`), `random` (`R`), `repeat` (`r`), `play`, `upnext` (`>`), `previous` (`<`), `now` (`n`), `queue` (`q`), `shuffle` (`s`).
+- **[skylight/commands/playlist_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/playlist_commands.py)**: `playlist`, `playlist create`, `playlist select`, `playlist add`, `playlist remove`, `playlist switch`, `playlist description`, `playlist description -e`, `playlist info`, `playlist delete`.
+- **[skylight/commands/media_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/media_commands.py)**: `query`, `download`, `lyrics`, `lyrics -c`, `lyrics search`, `lyrics status`, `lyrics auto`, `lyrics retry`, `lyrics reset`, `duplicates`, `info`, `stats top`, `link -c -qr`.
+- **[skylight/commands/system_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/system_commands.py)**: `help` (`h`, `?`), `reload`, `quit` (`Q`), and hidden legacy/debug triggers.
+
+---
+
+## 3. Command Registry Architecture
+
+1. **Adding a new command** requires no edits to a central `if/elif` block:
+   - Add a handler function inside the appropriate `register_*_commands(registry)` function (or a new module registered in `build_default_registry()`).
+   - Decorate it with `@registry.command(name=..., aliases=..., usage=..., description=..., examples=..., category=..., accepts_args=...)`.
+2. **Matching order**:
+   - Single space (`" "`) is matched before stripping whitespace so Space + Enter continues to toggle pause.
+   - All other triggers are matched longest-trigger-first so multi-word subcommands (e.g., `playlist description -e`, `lyrics reset`, `stats top`) always take precedence over shorter prefixes (`playlist`, `lyrics`).
+3. **Auto-generated help**:
+   - Typing `help`, `h`, or `?` groups all non-hidden `CommandSpec` entries by `category`.
+   - Typing `help <command>` displays matching commands or subcommand groups along with usage examples.
+
+---
+
+## 4. Database Schema (`songs.db`)
+
+All timestamps generated by Skylight (`playlist_created_on`, `playlist_last_accessed`, `last_listened_to`) are stored in **UTC** (`"%Y-%m-%d %H:%M:%S"`).
+
+- **`allsongs`**: `song_id` (PK), `file_directory`, `lyrics`, `artist_name`, `song_name`, `error` (`NULL` = pending, `0` = cached, `1` = failed), `downloaded_from`, `times_listened`, `times_skipped`, `last_listened_to`
+- **`playlist`**: `playlist_id` (PK), `playlist_name`, `playlist_song` (comma-delimited `song_id`s with trailing comma), `playlist_description`, `playlist_created_on`, `playlist_switched_to`, `playlist_songs_listened`, `playlist_last_accessed`, `deleted`
+
+---
+
+## 5. Remaining Edge Cases & Environment Notes
+
+1. **Sanitized download filenames ([downloader.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/downloader.py))**:
+   - `download_audio_and_register()` builds `file_path` from the raw video `title`, which can still diverge from the sanitized filename `yt_dlp` writes to disk when titles contain special characters.
+2. **Process termination ([system_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/system_commands.py))**:
+   - `cmd_quit` still calls `os._exit(0)` rather than cancelling `asyncio` tasks gracefully.
+3. **Queue index offset in `playlist remove` ([playlist_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/playlist_commands.py))**:
+   - Preserves the `count != 0` `+ 1` index adjustment from the original script; needs end-to-end interactive verification.
+4. **Local `.venv` runtime note**:
+   - In the current Python 3.14.2 `.venv`, `pygame.mixer` is unavailable (`NotImplementedError: mixer module not available`), so live audio playback requires a Python/pygame build with `SDL_mixer` support.
+

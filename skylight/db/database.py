@@ -1,22 +1,29 @@
-"""SQLite database connection management and schema initialization."""
+"""SQLite database connection management, UTC helpers, and schema setup."""
 
 from __future__ import annotations
 
+import datetime
 import sqlite3
 from contextlib import contextmanager
 from typing import Iterator
 
 
+def utc_now_str() -> str:
+    """Return current UTC timestamp formatted as ``YYYY-MM-DD HH:MM:SS``."""
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M:%S")
+
+
 class Database:
     """Manages SQLite connections and table initialization for Skylight."""
 
-    def __init__(self, db_file: str) -> None:
+    def __init__(self, db_file: str, timeout: float = 10.0) -> None:
         self.db_file = db_file
+        self.timeout = timeout
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         """Yield a managed SQLite connection that closes on exit."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=self.timeout)
         try:
             yield conn
         finally:
@@ -67,4 +74,3 @@ class Database:
                 "ALTER TABLE playlist ADD COLUMN deleted INTEGER DEFAULT 0;"
             )
             conn.commit()
-

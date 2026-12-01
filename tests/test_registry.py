@@ -77,7 +77,22 @@ class CommandRegistryTests(unittest.IsolatedAsyncioTestCase):
         topic_text = self.registry.format_help("playlist")
         self.assertIn("playlist create <name>", topic_text)
         self.assertIn("playlist switch <name>", topic_text)
+        self.assertIn("playlist info [name]", topic_text)
+        self.assertIn("examples:", topic_text)
         self.assertNotIn("download <url>", topic_text)
+
+    async def test_new_qol_commands_registered(self) -> None:
+        for cmd in (
+            "lyrics reset",
+            "lyrics status",
+            "lyrics auto on",
+            "lyrics retry",
+            "duplicates",
+            "info",
+            "stats top",
+            "playlist info",
+        ):
+            self.assertIsNotNone(self.registry.resolve(cmd), msg=cmd)
 
     async def test_help_aliases_h_and_question_mark(self) -> None:
         buf = io.StringIO()

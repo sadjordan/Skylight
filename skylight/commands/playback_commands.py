@@ -62,6 +62,7 @@ def register_playback_commands(registry: CommandRegistry) -> None:
         name="play",
         usage="play <song | queue_number>",
         description="Jump to a specific song by queue number or fuzzy title.",
+        examples=("play 3", "play Starlight"),
         category="Playback",
         accepts_args=True,
     )

@@ -37,6 +37,15 @@ class PlayerAndSearchTests(unittest.TestCase):
     def test_search_song_finds_close_match(self) -> None:
         self.assertEqual(search_song("Beta", self.state), "Beta.mp3")
 
+    def test_search_song_matches_metadata_artist_and_title(self) -> None:
+        metadata_map = {
+            "music/Gamma.mp3": ("Muse", "Starlight"),
+        }
+        self.assertEqual(
+            search_song("Muse Starlight", self.state, metadata_map=metadata_map),
+            "Gamma.mp3",
+        )
+
     def test_song_from_index_name_and_index(self) -> None:
         self.assertEqual(
             song_from_index("2", self.state, output="name"), "Beta.mp3"
