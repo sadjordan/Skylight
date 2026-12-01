@@ -68,9 +68,12 @@ def register_media_commands(registry: CommandRegistry) -> None:
             )
 
         if response.strip().lower() in ("yes", "y"):
-            ctx.downloader.download_audio_and_register(
-                selected_video[1], selected_video[0]
-            )
+            try:
+                ctx.downloader.download_audio_and_register(
+                    selected_video[1], selected_video[0]
+                )
+            except Exception as exc:
+                print(f"Error downloading: {exc}")
         else:
             print("Operation cancelled")
 
