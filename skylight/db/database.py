@@ -64,6 +64,24 @@ class Database:
                 )
                 """
             )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS listening_log (
+                    log_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    song TEXT NOT NULL,
+                    date_time TEXT NOT NULL
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    log_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    action TEXT NOT NULL,
+                    date_time TEXT NOT NULL
+                )
+                """
+            )
             conn.commit()
 
     def ensure_playlist_deleted_column(self) -> None:

@@ -399,6 +399,49 @@ def register_media_commands(registry: CommandRegistry) -> None:
                 )
 
     @registry.command(
+        name="logs listening",
+        usage="logs listening [limit]",
+        description="Show recent entries from listening_log.",
+        examples=("logs listening", "logs listening 10"),
+        category="Library & Stats",
+        accepts_args=True,
+    )
+    def cmd_logs_listening(ctx: CommandContext, args: str) -> None:
+        if ctx.log_repo is None:
+            print("Log repository unavailable.")
+            return
+        limit = int(args) if args.strip().isdigit() else 20
+        entries = ctx.log_repo.get_listening_logs(limit=limit)
+        print("\n— Listening Log (UTC) —")
+        if not entries:
+            print("  No listening entries recorded yet.")
+            return
+        for entry in entries:
+            print(f"  [{entry.date_time}] {entry.song}")
+
+    @registry.command(
+        name="logs audit",
+        usage="logs audit [limit]",
+        description="Show recent user commands from audit_log.",
+        examples=("logs audit", "logs audit 10"),
+        category="Library & Stats",
+        accepts_args=True,
+    )
+    def cmd_logs_audit(ctx: CommandContext, args: str) -> None:
+        if ctx.log_repo is None:
+            print("Log repository unavailable.")
+            return
+        limit = int(args) if args.strip().isdigit() else 20
+        entries = ctx.log_repo.get_audit_logs(limit=limit)
+        print("\n— Command Audit Log (UTC) —")
+        if not entries:
+            print("  No audit entries recorded yet.")
+            return
+        for entry in entries:
+            action_label = "<space>" if entry.action == " " else entry.action
+            print(f"  [{entry.date_time}] {action_label}")
+
+    @registry.command(
         name="link -c -qr",
         usage="link -c -qr",
         description="Display a terminal QR code for the current song's source URL.",

@@ -8,6 +8,7 @@ import random
 import pygame
 
 from skylight.config import AppConfig, PlayerState
+from skylight.db.log_repository import LogRepository
 from skylight.db.playlist_repository import PlaylistRepository
 from skylight.db.song_repository import SongRepository
 from skylight.services.search import search_song, song_from_index
@@ -22,11 +23,13 @@ class MusicPlayer:
         state: PlayerState,
         song_repo: SongRepository,
         playlist_repo: PlaylistRepository,
+        log_repo: LogRepository | None = None,
     ) -> None:
         self.config = config
         self.state = state
         self.song_repo = song_repo
         self.playlist_repo = playlist_repo
+        self.log_repo = log_repo
         self._skip_requested: bool = False
 
     async def play_song(self, song_path: str) -> None:
@@ -100,19 +103,22 @@ class MusicPlayer:
                     return
                 elif self.state.repeat:
                     if not self._skip_requested:
-                        self.song_repo.increment_listened(current_path)
-                        self.playlist_repo.increment_playlist_songs_listened(
-                            self.state.playlist
-                        )
+                        self._record_completed_listen(current_path)
                     break
                 else:
                     if not self._skip_requested:
-                        self.song_repo.increment_listened(current_path)
-                        self.playlist_repo.increment_playlist_songs_listened(
-                            self.state.playlist
-                        )
+                        self._record_completed_listen(current_path)
                     self.state.count += 1
                     break
+
+    def _record_completed_listen(self, song_path: str) -> None:
+        """Record a completed song listen in metadata counters and ``listening_log``."""
+        self.song_repo.increment_listened(song_path)
+        self.playlist_repo.increment_playlist_songs_listened(
+            self.state.playlist
+        )
+        if self.log_repo is not None:
+            self.log_repo.log_listen(song_path)
 
     def _record_current_skip(self) -> None:
         """Record a skip for the currently playing song if one is loaded."""

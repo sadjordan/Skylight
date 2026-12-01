@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from skylight.audio.player import MusicPlayer
     from skylight.config import AppConfig, PlayerState
     from skylight.db.database import Database
+    from skylight.db.log_repository import LogRepository
     from skylight.db.playlist_repository import PlaylistRepository
     from skylight.db.song_repository import SongRepository
     from skylight.services.downloader import YouTubeDownloader
@@ -30,6 +31,7 @@ class CommandContext:
     downloader: YouTubeDownloader
     lyrics_service: LyricsService
     registry: CommandRegistry
+    log_repo: LogRepository | None = None
     lyrics_worker: object | None = None
     duplicate_detector: object | None = None
     should_break_input_loop: bool = False
@@ -152,6 +154,10 @@ class CommandRegistry:
         """
         if raw_input != " " and not raw_input.strip():
             return False
+
+        if ctx.log_repo is not None:
+            action = " " if raw_input == " " else raw_input.strip()
+            ctx.log_repo.log_action(action)
 
         resolved = self.resolve(raw_input)
         if resolved is None:

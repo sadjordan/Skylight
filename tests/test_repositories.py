@@ -8,7 +8,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from skylight.db import Database, PlaylistRepository, SongRepository
+from skylight.commands import CommandContext, build_default_registry
+from skylight.config import AppConfig, PlayerState
+from skylight.db import (
+    Database,
+    LogRepository,
+    PlaylistRepository,
+    SongRepository,
+)
 
 
 class RepositoryTests(unittest.TestCase):
@@ -138,4 +145,63 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(info.songs_listened, 1)
         self.assertEqual(info.last_accessed, "2026-12-01 17:05:00")
         self.assertEqual(info.song_count, 1)
+
+    def test_listening_log_and_audit_log(self) -> None:
+        log_repo = LogRepository(self.db)
+        log_repo.log_listen(
+            "music/Muse - Starlight.mp3", date_time="2026-12-01 18:00:00"
+        )
+        log_repo.log_action("play Starlight", date_time="2026-12-01 18:01:00")
+
+        listening = log_repo.get_listening_logs()
+        self.assertEqual(len(listening), 1)
+        self.assertEqual(listening[0].song, "music/Muse - Starlight.mp3")
+        self.assertEqual(listening[0].date_time, "2026-12-01 18:00:00")
+
+        audit = log_repo.get_audit_logs()
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0].action, "play Starlight")
+        self.assertEqual(audit[0].date_time, "2026-12-01 18:01:00")
+
+
+class AuditDispatchTests(unittest.IsolatedAsyncioTestCase):
+    """Verify CommandRegistry.dispatch writes entries to audit_log."""
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.temp_dir.name, "audit_test.db")
+        self.db = Database(self.db_path)
+        self.db.initialize()
+        self.log_repo = LogRepository(self.db)
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    async def test_dispatch_logs_non_empty_commands_and_ignores_blank(
+        self,
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        registry = build_default_registry()
+        ctx = CommandContext(
+            config=AppConfig(db_file=self.db_path),
+            state=PlayerState(),
+            db=self.db,
+            song_repo=SongRepository(self.db),
+            playlist_repo=PlaylistRepository(self.db),
+            player=MagicMock(),
+            downloader=MagicMock(),
+            lyrics_service=MagicMock(),
+            registry=registry,
+            log_repo=self.log_repo,
+        )
+
+        await registry.dispatch("", ctx)
+        await registry.dispatch("   ", ctx)
+        await registry.dispatch(" ", ctx)
+        await registry.dispatch("now", ctx)
+        await registry.dispatch("unknowncmd", ctx)
+
+        entries = self.log_repo.get_audit_logs()
+        self.assertEqual([e.action for e in entries], ["unknowncmd", "now", " "])
 

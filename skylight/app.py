@@ -9,7 +9,7 @@ import time
 from skylight.audio.player import MusicPlayer
 from skylight.commands import CommandContext, CommandRegistry, build_default_registry
 from skylight.config import AppConfig, PlayerState
-from skylight.db import Database, PlaylistRepository, SongRepository
+from skylight.db import Database, LogRepository, PlaylistRepository, SongRepository
 from skylight.services.downloader import YouTubeDownloader
 from skylight.services.duplicates import DuplicateDetector
 from skylight.services.lyrics import LyricsService
@@ -33,11 +33,13 @@ class SkylightApp:
         self.playlist_repo = PlaylistRepository(
             self.db, default_playlist=self.config.default_playlist
         )
+        self.log_repo = LogRepository(self.db)
         self.player = MusicPlayer(
             config=self.config,
             state=self.state,
             song_repo=self.song_repo,
             playlist_repo=self.playlist_repo,
+            log_repo=self.log_repo,
         )
         self.duplicate_detector = DuplicateDetector(self.song_repo)
         self.downloader = YouTubeDownloader(
@@ -68,6 +70,7 @@ class SkylightApp:
             downloader=self.downloader,
             lyrics_service=self.lyrics_service,
             registry=self.registry,
+            log_repo=self.log_repo,
             lyrics_worker=self.lyrics_worker,
             duplicate_detector=self.duplicate_detector,
         )
