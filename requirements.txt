@@ -1,7 +1,7 @@
-pygame
-asyncio
-urllib
-rapidfuzz
-youtube-search-python
-yt_dlp
 beautifulsoup4
+pygame
+qrcode[pil]
+rapidfuzz
+requests
+youtube-search-python
+yt-dlp
