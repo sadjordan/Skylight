@@ -9,40 +9,26 @@ Current features:
 - Playlists
 - Song Downloader
 
-In-progress: 
-- Better application file structure; split by responsibility [implement in 0.3?]
-- Refactor Command System
-    - Current if-else system is getting lengthy
-    - Command registry system
-- Quality of Life and other improvements:
-    - Delete songs
-    - Background or automated lyrics extraction to compensate for lyrics.ovh
-    - Ability to speed up/ slow down songs
-    - Duplication detection
-    - Add playlist description editing
-    - Utilize the newly added meta-data fields
-
-
 ———————————————————————————————————————————————————————————————————————————————————————————
 Future features:
 
 - Chrome extension to analyse Youtube Music song choices
 
-- UI 
-    - UI will be used to create playlists and offer playlist management services
-    - Actually might need to turn music into the master folder so that songs can be added
+- Playlists 2.0 
+    - GUI will be implemented to create playlists and offer playlist management services
     - Features to be added: Create, Clone, Archive and Delete
 
 - Smart song playing system:
     - Weighted skips
         - Store information on skips (including shuffles, searches) and fully listened to.
-        - We could actually try ML for this
+    - Introduction of dynamic queuing 
+    - Remember last song listened to
+    - Remember last playlist listened to (playlist return command)
 
-- Lyrics 2.0
-    - Sync lyrics to music (more difficult, but we will see)
-    - Improve the system of getting artist and song details; allows users to directly modify or provide the details
+- Lyrics 3.0
+    - Sync lyrics to music (more difficult, but we will see), alternatively allow the user to manually trigger the next line
     - Improve the formatting of the lyrics
-    - Allow users to directly add or edit lyrics for any song (may have to wait for UI)
+    - Allow users to directly add or edit lyrics for any song
 
 - Smart Storage
     - Delete or zip songs that have not been listened to in a while
@@ -52,10 +38,19 @@ Future features:
 - Discord bot implementation
 
 - Mobile app with bluetooth-enabled or network-enabled syncing with my laptop
+    - QR-code based song sharing (for fun)
+
+- Quality of Life and other improvements:
+    - Delete songs
+    - Ability to speed up/ slow down songs
+    - Download albums/playlists
+    - Auto-select current playlist
+    - Improved search 
 
 Bugs:
 - Not really a bug but the search service is imprecise at times, should find a replacement similar to the 'z' used in terminal.
-- Sometimes for songs with extensive names with parantheses (tell me im okay patrick) the name of the song is saved differently than the file name in the database.
+- Sometimes for songs with extensive names with parantheses (tell me im okay patrick) the name of the song is saved (slightly) differently than the file name in the database.
 - Index based search is a bit finnicky
-- Issues with querying (likely) due to issue with the library being used (known error-causing query: maisie peters, say my name in your sleep)
+- The mechanism obtaining the song name and artist from the file name often leaves underscores.
+- Song name and artist are not always accurate (expected)
 
