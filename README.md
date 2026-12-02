@@ -46,6 +46,10 @@ Future features:
     - Download albums/playlists
     - Auto-select current playlist
     - Improved search 
+    - Have the audit log also capture the output
+    - Auto-pause upon output device change (eg. headphones disconnect)
+
+- Recap/stats
 
 Bugs:
 - Not really a bug but the search service is imprecise at times, should find a replacement similar to the 'z' used in terminal.
