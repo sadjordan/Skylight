@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from skylight.commands.registry import CommandContext, CommandRegistry
+from skylight.db.database import utc_days_ago_str
+from skylight.services.smart_queue import compute_percentile
 
 
 def register_playback_commands(registry: CommandRegistry) -> None:
@@ -116,9 +118,94 @@ def register_playback_commands(registry: CommandRegistry) -> None:
         name="shuffle",
         aliases=("s",),
         usage="shuffle",
-        description="Shuffle the current playback queue.",
+        description="Shuffle the queue (or regenerate a fresh smart queue).",
         category="Queue & Info",
     )
     def cmd_shuffle(ctx: CommandContext, _args: str) -> None:
         ctx.player.shuffle_queue()
+
+    @registry.command(
+        name="queue mode",
+        usage="queue mode [smart | static]",
+        description="View or toggle smart dynamic queuing for the active playlist.",
+        examples=("queue mode", "queue mode smart", "queue mode static"),
+        category="Queue & Info",
+        accepts_args=True,
+    )
+    def cmd_queue_mode(ctx: CommandContext, args: str) -> None:
+        arg = args.strip().lower()
+        if not arg:
+            mode = "smart" if ctx.state.smart_queue_active else "static"
+            print(
+                f"Active playlist '{ctx.state.playlist}' is in {mode} queue mode."
+            )
+            return
+        if arg not in ("smart", "static"):
+            print("Usage: queue mode [smart | static]")
+            return
+        enabled = arg == "smart"
+        ctx.playlist_repo.set_smart_queue_enabled(ctx.state.playlist, enabled)
+        print(
+            f"Switched '{ctx.state.playlist}' to {arg} queue mode. Reloading..."
+        )
+        ctx.player.request_reload()
+        ctx.should_break_input_loop = True
+
+    @registry.command(
+        name="queue scores",
+        usage="queue scores [limit]",
+        description="Show 30-day smart-queue points and active cooldowns.",
+        examples=("queue scores", "queue scores 15"),
+        category="Queue & Info",
+        accepts_args=True,
+    )
+    def cmd_queue_scores(ctx: CommandContext, args: str) -> None:
+        limit = int(args) if args.strip().isdigit() else 15
+        if ctx.state.playlist_songs:
+            paths = [
+                ctx.state.playlist_songs[i][1]
+                for i in range(ctx.state.playlist_num_songs)
+            ]
+        else:
+            paths = [
+                ctx.state.song_dict[i][1] for i in range(ctx.state.num_songs)
+            ]
+        songs = ctx.song_repo.get_songs_by_paths(paths)
+        if not songs:
+            print("No songs in active playlist.")
+            return
+
+        cfg = ctx.player.smart_queue_config
+        engine = ctx.player.smart_queue_engine
+        since_utc = utc_days_ago_str(cfg.window_days)
+        events = (
+            ctx.log_repo.get_events_since(since_utc)
+            if ctx.log_repo is not None
+            else []
+        )
+        current_seq = ctx.song_repo.get_global_play_seq()
+        pts_map = engine.compute_song_points(songs, events)
+        median = compute_percentile(
+            list(pts_map.values()), cfg.random_selection.percentile
+        )
+
+        ordered = sorted(
+            songs,
+            key=lambda s: (-pts_map[s.file_directory], s.file_directory),
+        )
+        print(
+            f"\n— Smart Queue Scores ({cfg.window_days}d window, "
+            f"median={median:.1f}, seq={current_seq}) —"
+        )
+        for idx, rec in enumerate(ordered[:limit], start=1):
+            pts = pts_map[rec.file_directory]
+            pt_cd = max(0, rec.point_cooldown_until - current_seq)
+            rnd_cd = max(0, rec.random_cooldown_until - current_seq)
+            cd_parts = []
+            if pt_cd > 0:
+                cd_parts.append(f"pt_cd={pt_cd}")
+            if rnd_cd > 0:
+                cd_parts.append(f"rnd_cd={rnd_cd}")
+            cd_str = f" [{', '.join(cd_parts)}]" if cd_parts else ""
+            print(f"  {idx:>2}. {pts:>5.1f} pts | {rec.file_directory}{cd_str}")
 

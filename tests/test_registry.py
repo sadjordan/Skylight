@@ -91,6 +91,8 @@ class CommandRegistryTests(unittest.IsolatedAsyncioTestCase):
             "info",
             "stats top",
             "playlist info",
+            "queue mode smart",
+            "queue scores",
         ):
             self.assertIsNotNone(self.registry.resolve(cmd), msg=cmd)
 

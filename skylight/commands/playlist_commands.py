@@ -89,9 +89,7 @@ def register_playlist_commands(registry: CommandRegistry) -> None:
                 song_query,
                 ctx.state,
                 threshold=ctx.config.fuzzy_threshold,
-                metadata_map=ctx.song_repo.get_metadata_map_for_paths(
-                    [ctx.state.song_dict[i][1] for i in range(ctx.state.num_songs)]
-                ),
+                metadata_map=ctx.player.queue_metadata_map(),
             )
             if song_directory is None:
                 song_query = input(
@@ -146,9 +144,7 @@ def register_playlist_commands(registry: CommandRegistry) -> None:
                 song_query,
                 ctx.state,
                 threshold=ctx.config.fuzzy_threshold,
-                metadata_map=ctx.song_repo.get_metadata_map_for_paths(
-                    [ctx.state.song_dict[i][1] for i in range(ctx.state.num_songs)]
-                ),
+                metadata_map=ctx.player.queue_metadata_map(),
             )
             if song_directory is None:
                 print("Unable to find song; operation cancelled")
@@ -177,6 +173,7 @@ def register_playlist_commands(registry: CommandRegistry) -> None:
         match = ctx.playlist_repo.playlist_search(args)
         if match:
             if match != ctx.state.playlist:
+                ctx.player.record_playlist_switch_skip()
                 ctx.state.playlist = match
                 ctx.player.request_reload()
                 ctx.should_break_input_loop = True
@@ -236,6 +233,7 @@ def register_playlist_commands(registry: CommandRegistry) -> None:
 
         print(f"\n— Playlist Info: {info.playlist_name} —")
         print(f"  Songs:          {info.song_count}")
+        print(f"  Smart Queue:    {'Enabled' if info.smart_queue_enabled else 'Disabled'}")
         print(f"  Created (UTC):  {info.created_on}")
         print(f"  Last Accessed:  {info.last_accessed or 'Never'}")
         print(f"  Switched To:    {info.switched_to}")

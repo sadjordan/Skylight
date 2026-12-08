@@ -1,4 +1,4 @@
-"""Repository for ``allsongs`` database operations and metadata tracking."""
+"""Repository for ``allsongs`` database operations, skip telemetry, and cooldowns."""
 
 from __future__ import annotations
 
@@ -7,6 +7,28 @@ from dataclasses import dataclass
 from urllib.parse import unquote
 
 from skylight.db.database import Database, utc_now_str
+
+_SONG_SELECT_COLS = """
+    song_id, file_directory, lyrics, artist_name, song_name,
+    error, downloaded_from,
+    COALESCE(times_listened, 0),
+    COALESCE(times_skipped, 0),
+    last_listened_to,
+    COALESCE(skips_next, 0),
+    COALESCE(skips_shuffle, 0),
+    COALESCE(skips_play_other, 0),
+    COALESCE(skips_playlist_switch, 0),
+    COALESCE(consecutive_skips, 0),
+    COALESCE(point_cooldown_until, 0),
+    COALESCE(random_cooldown_until, 0)
+"""
+
+_SKIP_COLUMN_MAP = {
+    "skip_next": "skips_next",
+    "skip_shuffle": "skips_shuffle",
+    "skip_play_other": "skips_play_other",
+    "skip_playlist_switch": "skips_playlist_switch",
+}
 
 
 @dataclass(frozen=True)
@@ -23,6 +45,13 @@ class SongRecord:
     times_listened: int
     times_skipped: int
     last_listened_to: str | None
+    skips_next: int = 0
+    skips_shuffle: int = 0
+    skips_play_other: int = 0
+    skips_playlist_switch: int = 0
+    consecutive_skips: int = 0
+    point_cooldown_until: int = 0
+    random_cooldown_until: int = 0
 
 
 class SongRepository:
@@ -116,9 +145,7 @@ class SongRepository:
             existing_ids = [item for item in playlist_songs.split(",") if item]
             if song_pk not in existing_ids:
                 existing_ids.append(song_pk)
-            updated = (
-                ",".join(existing_ids) + "," if existing_ids else ""
-            )
+            updated = ",".join(existing_ids) + "," if existing_ids else ""
 
             cursor.execute(
                 """
@@ -273,12 +300,8 @@ class SongRepository:
         with self.db.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """
-                SELECT song_id, file_directory, lyrics, artist_name, song_name,
-                       error, downloaded_from,
-                       COALESCE(times_listened, 0),
-                       COALESCE(times_skipped, 0),
-                       last_listened_to
+                f"""
+                SELECT {_SONG_SELECT_COLS}
                 FROM allsongs
                 WHERE (lyrics IS NULL OR lyrics = '') AND error IS NULL
                 ORDER BY song_id ASC
@@ -325,12 +348,8 @@ class SongRepository:
         with self.db.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """
-                SELECT song_id, file_directory, lyrics, artist_name, song_name,
-                       error, downloaded_from,
-                       COALESCE(times_listened, 0),
-                       COALESCE(times_skipped, 0),
-                       last_listened_to
+                f"""
+                SELECT {_SONG_SELECT_COLS}
                 FROM allsongs
                 WHERE file_directory = ?
                 """,
@@ -341,17 +360,35 @@ class SongRepository:
             return None
         return SongRecord(*row)
 
+    def get_songs_by_paths(
+        self, file_directories: list[str]
+    ) -> list[SongRecord]:
+        """Return ``SongRecord`` items matching ``file_directories`` in order."""
+        if not file_directories:
+            return []
+        placeholders = ",".join("?" for _ in file_directories)
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""
+                SELECT {_SONG_SELECT_COLS}
+                FROM allsongs
+                WHERE file_directory IN ({placeholders})
+                """,
+                file_directories,
+            )
+            by_path = {
+                row[1]: SongRecord(*row) for row in cursor.fetchall()
+            }
+        return [by_path[path] for path in file_directories if path in by_path]
+
     def list_all_songs(self) -> list[SongRecord]:
         """Return all rows from ``allsongs``."""
         with self.db.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """
-                SELECT song_id, file_directory, lyrics, artist_name, song_name,
-                       error, downloaded_from,
-                       COALESCE(times_listened, 0),
-                       COALESCE(times_skipped, 0),
-                       last_listened_to
+                f"""
+                SELECT {_SONG_SELECT_COLS}
                 FROM allsongs
                 """
             )
@@ -376,18 +413,56 @@ class SongRepository:
             )
             return {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
 
-    def increment_listened(
-        self, file_directory: str, timestamp: str | None = None
-    ) -> None:
-        """Increment ``times_listened`` and stamp ``last_listened_to`` in UTC."""
-        stamped_at = timestamp or utc_now_str()
+    def get_global_play_seq(self) -> int:
+        """Return the persistent monotonic song-event sequence counter."""
         with self.db.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
+                "SELECT value FROM app_state WHERE key = 'global_play_seq'"
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return 0
+        return int(row[0])
+
+    def advance_global_play_seq(self, delta: int = 1) -> int:
+        """Increment and return the persistent ``global_play_seq`` counter."""
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT value FROM app_state WHERE key = 'global_play_seq'"
+            )
+            row = cursor.fetchone()
+            new_val = (int(row[0]) if row else 0) + delta
+            cursor.execute(
                 """
+                INSERT INTO app_state (key, value)
+                VALUES ('global_play_seq', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(new_val),),
+            )
+            conn.commit()
+        return new_val
+
+    def increment_listened(
+        self,
+        file_directory: str,
+        timestamp: str | None = None,
+        *,
+        reset_skip_streak: bool = True,
+    ) -> None:
+        """Increment ``times_listened``, stamp UTC time, and optionally reset skip streak."""
+        stamped_at = timestamp or utc_now_str()
+        streak_sql = ", consecutive_skips = 0" if reset_skip_streak else ""
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""
                 UPDATE allsongs
                 SET times_listened = COALESCE(times_listened, 0) + 1,
                     last_listened_to = ?
+                    {streak_sql}
                 WHERE file_directory = ?
                 """,
                 (stamped_at, file_directory),
@@ -405,6 +480,91 @@ class SongRepository:
                 WHERE file_directory = ?
                 """,
                 (file_directory,),
+            )
+            conn.commit()
+
+    def record_skip(
+        self,
+        file_directory: str,
+        skip_type: str,
+        *,
+        random_skip_tiers: tuple[int, ...] = (15, 30, 45, 100),
+        triggers_cooldown: bool = True,
+        current_seq: int | None = None,
+    ) -> None:
+        """Record a categorized skip and escalate consecutive skip cooldown if enabled."""
+        col_name = _SKIP_COLUMN_MAP.get(skip_type)
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            if col_name:
+                cursor.execute(
+                    f"""
+                    UPDATE allsongs
+                    SET times_skipped = COALESCE(times_skipped, 0) + 1,
+                        {col_name} = COALESCE({col_name}, 0) + 1
+                    WHERE file_directory = ?
+                    """,
+                    (file_directory,),
+                )
+            else:
+                cursor.execute(
+                    """
+                    UPDATE allsongs
+                    SET times_skipped = COALESCE(times_skipped, 0) + 1
+                    WHERE file_directory = ?
+                    """,
+                    (file_directory,),
+                )
+
+            if triggers_cooldown and random_skip_tiers:
+                cursor.execute(
+                    """
+                    SELECT COALESCE(consecutive_skips, 0),
+                           COALESCE(random_cooldown_until, 0)
+                    FROM allsongs
+                    WHERE file_directory = ?
+                    """,
+                    (file_directory,),
+                )
+                row = cursor.fetchone()
+                if row is not None:
+                    old_streak, old_until = int(row[0]), int(row[1])
+                    new_streak = old_streak + 1
+                    tier_idx = min(new_streak - 1, len(random_skip_tiers) - 1)
+                    cooldown_len = random_skip_tiers[tier_idx]
+                    seq_base = (
+                        current_seq
+                        if current_seq is not None
+                        else self.get_global_play_seq()
+                    )
+                    new_until = max(old_until, seq_base + cooldown_len)
+                    cursor.execute(
+                        """
+                        UPDATE allsongs
+                        SET consecutive_skips = ?,
+                            random_cooldown_until = ?
+                        WHERE file_directory = ?
+                        """,
+                        (new_streak, new_until, file_directory),
+                    )
+            conn.commit()
+
+    def set_point_cooldown(
+        self, file_directories: list[str], until_seq: int
+    ) -> None:
+        """Mark ``point_cooldown_until`` for songs chosen by the point system."""
+        if not file_directories:
+            return
+        placeholders = ",".join("?" for _ in file_directories)
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""
+                UPDATE allsongs
+                SET point_cooldown_until = MAX(COALESCE(point_cooldown_until, 0), ?)
+                WHERE file_directory IN ({placeholders})
+                """,
+                [until_seq, *file_directories],
             )
             conn.commit()
 
@@ -427,11 +587,7 @@ class SongRepository:
             cursor = conn.cursor()
             cursor.execute(
                 f"""
-                SELECT song_id, file_directory, lyrics, artist_name, song_name,
-                       error, downloaded_from,
-                       COALESCE(times_listened, 0),
-                       COALESCE(times_skipped, 0),
-                       last_listened_to
+                SELECT {_SONG_SELECT_COLS}
                 FROM allsongs
                 {where_clause}
                 ORDER BY {order_clause}

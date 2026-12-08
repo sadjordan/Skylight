@@ -6,3 +6,4 @@ Phone_Music
 __pycache__
 .DS_Store
 .venv
+*.json

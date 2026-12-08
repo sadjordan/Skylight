@@ -13,8 +13,14 @@ def utc_now_str() -> str:
     return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def utc_days_ago_str(days: int) -> str:
+    """Return UTC timestamp ``days`` ago formatted as ``YYYY-MM-DD HH:MM:SS``."""
+    dt = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=days)
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
 class Database:
-    """Manages SQLite connections and table initialization for Skylight."""
+    """Manages SQLite connections, schema initialization, and safe migrations."""
 
     def __init__(self, db_file: str, timeout: float = 10.0) -> None:
         self.db_file = db_file
@@ -29,8 +35,26 @@ class Database:
         finally:
             conn.close()
 
+    @staticmethod
+    def _ensure_columns(
+        cursor: sqlite3.Cursor,
+        table: str,
+        columns: list[tuple[str, str]],
+    ) -> set[str]:
+        """Add missing columns to ``table`` and return the set of newly added names."""
+        cursor.execute(f"PRAGMA table_info({table})")
+        existing = {row[1] for row in cursor.fetchall()}
+        added: set[str] = set()
+        for col_name, col_def in columns:
+            if col_name not in existing:
+                cursor.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"
+                )
+                added.add(col_name)
+        return added
+
     def initialize(self) -> None:
-        """Create required tables if they do not already exist."""
+        """Create required tables and apply idempotent column migrations."""
         with self.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -45,7 +69,14 @@ class Database:
                     downloaded_from TEXT,
                     times_listened INTEGER DEFAULT 0,
                     times_skipped INTEGER DEFAULT 0,
-                    last_listened_to TEXT
+                    last_listened_to TEXT,
+                    skips_next INTEGER DEFAULT 0,
+                    skips_shuffle INTEGER DEFAULT 0,
+                    skips_play_other INTEGER DEFAULT 0,
+                    skips_playlist_switch INTEGER DEFAULT 0,
+                    consecutive_skips INTEGER DEFAULT 0,
+                    point_cooldown_until INTEGER DEFAULT 0,
+                    random_cooldown_until INTEGER DEFAULT 0
                 )
                 """
             )
@@ -60,7 +91,8 @@ class Database:
                     playlist_switched_to INTEGER NOT NULL,
                     playlist_songs_listened INTEGER NOT NULL,
                     playlist_last_accessed TEXT,
-                    deleted INTEGER DEFAULT 0
+                    deleted INTEGER DEFAULT 0,
+                    smart_queue_enabled INTEGER DEFAULT 0
                 )
                 """
             )
@@ -69,7 +101,9 @@ class Database:
                 CREATE TABLE IF NOT EXISTS listening_log (
                     log_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
                     song TEXT NOT NULL,
-                    date_time TEXT NOT NULL
+                    date_time TEXT NOT NULL,
+                    event_type TEXT DEFAULT 'legacy_listen',
+                    artist_name TEXT
                 )
                 """
             )
@@ -80,6 +114,57 @@ class Database:
                     action TEXT NOT NULL,
                     date_time TEXT NOT NULL
                 )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_state (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+
+            self._ensure_columns(
+                cursor,
+                "allsongs",
+                [
+                    ("skips_next", "INTEGER DEFAULT 0"),
+                    ("skips_shuffle", "INTEGER DEFAULT 0"),
+                    ("skips_play_other", "INTEGER DEFAULT 0"),
+                    ("skips_playlist_switch", "INTEGER DEFAULT 0"),
+                    ("consecutive_skips", "INTEGER DEFAULT 0"),
+                    ("point_cooldown_until", "INTEGER DEFAULT 0"),
+                    ("random_cooldown_until", "INTEGER DEFAULT 0"),
+                ],
+            )
+            added_pl_cols = self._ensure_columns(
+                cursor,
+                "playlist",
+                [("smart_queue_enabled", "INTEGER DEFAULT 0")],
+            )
+            if "smart_queue_enabled" in added_pl_cols:
+                cursor.execute(
+                    """
+                    UPDATE playlist
+                    SET smart_queue_enabled = 1
+                    WHERE playlist_name = 'default'
+                    """
+                )
+
+            self._ensure_columns(
+                cursor,
+                "listening_log",
+                [
+                    ("event_type", "TEXT DEFAULT 'legacy_listen'"),
+                    ("artist_name", "TEXT"),
+                ],
+            )
+
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO app_state (key, value)
+                VALUES ('global_play_seq', '0')
                 """
             )
             conn.commit()

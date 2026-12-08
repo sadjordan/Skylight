@@ -21,6 +21,7 @@ class PlaylistInfo:
     songs_listened: int
     last_accessed: str | None
     song_count: int
+    smart_queue_enabled: bool = False
 
 
 def parse_song_ids(raw: str | None) -> list[str]:
@@ -45,7 +46,9 @@ class PlaylistRepository:
         self.default_playlist = default_playlist
         self.selected_playlist: str = "None"
 
-    def create_playlists(self, playlist_name: str) -> None:
+    def create_playlists(
+        self, playlist_name: str, *, smart_queue_enabled: bool = False
+    ) -> None:
         """Create a new playlist row with initialized counters."""
         created_time = utc_now_str()
         with self.db.connect() as conn:
@@ -56,11 +59,18 @@ class PlaylistRepository:
                     playlist_name,
                     playlist_created_on,
                     playlist_switched_to,
-                    playlist_songs_listened
+                    playlist_songs_listened,
+                    smart_queue_enabled
                 )
-                VALUES (?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (playlist_name, created_time, 0, 0),
+                (
+                    playlist_name,
+                    created_time,
+                    0,
+                    0,
+                    1 if smart_queue_enabled else 0,
+                ),
             )
             print(f"Playlist {playlist_name} successfully created!")
             conn.commit()
@@ -100,7 +110,9 @@ class PlaylistRepository:
             )
             result = cursor.fetchone()[0]
             if result == 0:
-                self.create_playlists(self.default_playlist)
+                self.create_playlists(
+                    self.default_playlist, smart_queue_enabled=True
+                )
 
                 cursor.execute("SELECT song_id FROM allsongs")
                 song_pks = [str(row[0]) for row in cursor.fetchall()]
@@ -413,6 +425,39 @@ class PlaylistRepository:
             )
             conn.commit()
 
+    def is_smart_queue_enabled(self, playlist_name: str) -> bool:
+        """Return ``True`` if smart dynamic queuing is enabled for ``playlist_name``."""
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT COALESCE(smart_queue_enabled, 0)
+                FROM playlist
+                WHERE playlist_name = ? AND deleted = 0
+                """,
+                (playlist_name,),
+            )
+            row = cursor.fetchone()
+        return bool(row and row[0])
+
+    def set_smart_queue_enabled(
+        self, playlist_name: str, enabled: bool
+    ) -> bool:
+        """Enable or disable smart dynamic queuing for ``playlist_name``."""
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE playlist
+                SET smart_queue_enabled = ?
+                WHERE playlist_name = ? AND deleted = 0
+                """,
+                (1 if enabled else 0, playlist_name),
+            )
+            updated = cursor.rowcount
+            conn.commit()
+        return updated > 0
+
     def get_playlist_info(self, playlist_name: str) -> PlaylistInfo | None:
         """Return metadata summary for ``playlist_name``."""
         with self.db.connect() as conn:
@@ -422,7 +467,7 @@ class PlaylistRepository:
                 SELECT playlist_id, playlist_name, playlist_description,
                        playlist_created_on, playlist_switched_to,
                        playlist_songs_listened, playlist_last_accessed,
-                       playlist_song
+                       playlist_song, COALESCE(smart_queue_enabled, 0)
                 FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
                 """,
@@ -440,4 +485,5 @@ class PlaylistRepository:
             songs_listened=row[5],
             last_accessed=row[6],
             song_count=len(parse_song_ids(row[7])),
+            smart_queue_enabled=bool(row[8]),
         )

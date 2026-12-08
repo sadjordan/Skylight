@@ -8,12 +8,13 @@ import time
 
 from skylight.audio.player import MusicPlayer
 from skylight.commands import CommandContext, CommandRegistry, build_default_registry
-from skylight.config import AppConfig, PlayerState
+from skylight.config import AppConfig, PlayerState, load_smart_queue_config
 from skylight.db import Database, LogRepository, PlaylistRepository, SongRepository
 from skylight.services.downloader import YouTubeDownloader
 from skylight.services.duplicates import DuplicateDetector
 from skylight.services.lyrics import LyricsService
 from skylight.services.lyrics_worker import LyricsWorker
+from skylight.services.smart_queue import SmartQueueEngine
 
 
 class SkylightApp:
@@ -25,6 +26,10 @@ class SkylightApp:
         registry: CommandRegistry | None = None,
     ) -> None:
         self.config = config or AppConfig()
+        self.smart_queue_config = load_smart_queue_config(
+            self.config.smart_queue_config_file
+        )
+        self.smart_queue_engine = SmartQueueEngine(self.smart_queue_config)
         self.state = PlayerState(playlist=self.config.default_playlist)
         self.db = Database(self.config.db_file)
         self.song_repo = SongRepository(
@@ -40,6 +45,8 @@ class SkylightApp:
             song_repo=self.song_repo,
             playlist_repo=self.playlist_repo,
             log_repo=self.log_repo,
+            smart_queue_config=self.smart_queue_config,
+            smart_queue_engine=self.smart_queue_engine,
         )
         self.duplicate_detector = DuplicateDetector(self.song_repo)
         self.downloader = YouTubeDownloader(

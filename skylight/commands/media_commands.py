@@ -138,9 +138,7 @@ def register_media_commands(registry: CommandRegistry) -> None:
                 lyrics_query,
                 ctx.state,
                 threshold=ctx.config.fuzzy_threshold,
-                metadata_map=ctx.song_repo.get_metadata_map_for_paths(
-                    [ctx.state.song_dict[i][1] for i in range(ctx.state.num_songs)]
-                ),
+                metadata_map=ctx.player.queue_metadata_map(),
             )
             if song_directory is None:
                 lyrics_query = input(
@@ -339,9 +337,7 @@ def register_media_commands(registry: CommandRegistry) -> None:
                 query,
                 ctx.state,
                 threshold=ctx.config.fuzzy_threshold,
-                metadata_map=ctx.song_repo.get_metadata_map_for_paths(
-                    [ctx.state.song_dict[i][1] for i in range(ctx.state.num_songs)]
-                ),
+                metadata_map=ctx.player.queue_metadata_map(),
             )
             if matched_name:
                 target_path = f"{ctx.config.default_directory}/{matched_name}"
@@ -366,6 +362,12 @@ def register_media_commands(registry: CommandRegistry) -> None:
         print(f"  Title:          {rec.song_name or 'Unknown'}")
         print(f"  Listened:       {rec.times_listened}")
         print(f"  Skipped:        {rec.times_skipped} (skip rate: {skip_rate})")
+        print(
+            "  Skip Breakdown: "
+            f"next={rec.skips_next}, shuffle={rec.skips_shuffle}, "
+            f"play={rec.skips_play_other}, switch={rec.skips_playlist_switch}"
+        )
+        print(f"  Skip Streak:    {rec.consecutive_skips}")
         print(f"  Last Listened:  {rec.last_listened_to or 'Never'}")
         print(f"  Source URL:     {rec.downloaded_from or 'None'}")
         print(f"  Has Lyrics:     {'Yes' if rec.lyrics else 'No'}")

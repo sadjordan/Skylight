@@ -30,15 +30,21 @@ def search_song(
     threshold: int = 60,
     metadata_map: Mapping[str, tuple[str | None, str | None]] | None = None,
 ) -> str | None:
-    """Fuzzy-search the loaded queue by filename and optional ``artist - song`` metadata."""
-    if state.num_songs == 0:
+    """Fuzzy-search the active playlist (or queue) by filename and metadata."""
+    source_dict = (
+        state.playlist_songs if state.playlist_songs else state.song_dict
+    )
+    source_count = (
+        state.playlist_num_songs if state.playlist_songs else state.num_songs
+    )
+    if source_count == 0:
         return None
 
     candidate_to_filename: dict[str, str] = {}
     candidates: list[str] = []
 
-    for i in range(state.num_songs):
-        filename, filepath = state.song_dict[i]
+    for i in range(source_count):
+        filename, filepath = source_dict[i]
         candidates.append(filename)
         candidate_to_filename[filename] = filename
 

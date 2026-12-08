@@ -11,6 +11,7 @@ Skylight/
 ├── The_Skylight.py                  # Root entry point (thin wrapper calling skylight.app.main)
 ├── music_player.sh                  # Shell launcher invoking The_Skylight.py
 ├── AGENTS.md                        # Agent workflow and verification checklist
+├── smart_queue_config.json          # Dynamic JSON config for smart queue weights, cooldowns, and ratios
 ├── Documentation/
 │   ├── ARCHITECTURE.md              # This file: architecture, responsibilities, and bug log
 │   ├── Change_Log.md                # Change log
@@ -41,11 +42,12 @@ Skylight/
 │   │   ├── duplicates.py            # Download duplicate check & SHA-256 / near-title library scanner
 │   │   ├── lyrics.py                # Keyless LRCLIB -> lyrics.ovh fallback chain & candidate lookup
 │   │   ├── lyrics_worker.py         # Auto-starting background asyncio worker for missing lyrics
+│   │   ├── smart_queue.py           # 30-day rolling points engine & 4+1 dynamic queue generator
 │   │   └── qrcode_service.py        # Terminal ASCII QR rendering
 │   └── commands/
 │       ├── __init__.py              # Exports CommandRegistry, CommandSpec, CommandContext, build_default_registry
 │       ├── registry.py              # Command matching, dispatch, audit logging, and auto-generated `help`
-│       ├── playback_commands.py     # Playback & queue-inspection commands
+│       ├── playback_commands.py     # Playback, queue-inspection, `queue mode`, and `queue scores` commands
 │       ├── playlist_commands.py     # Playlist management & `playlist info` commands
 │       ├── media_commands.py        # Download, lyrics (`reset`/`status`/`auto`/`retry`), `duplicates`, `info`, `stats top`, `logs`, QR
 │       └── system_commands.py       # help, reload, quit, and hidden debug/legacy commands
@@ -56,7 +58,8 @@ Skylight/
     ├── test_player_and_search.py    # Unit tests for MusicPlayer & fuzzy/metadata search helpers
     ├── test_lyrics.py               # Unit tests for keyless lyrics fallback, worker, & `lyrics reset`
     ├── test_duplicates.py           # Unit tests for duplicate detection & download duplicate guard
-    └── test_downloader.py           # Unit tests for yt-dlp fallbacks, JS runtimes, & query error handling
+    ├── test_downloader.py           # Unit tests for yt-dlp fallbacks, JS runtimes, & query error handling
+    └── test_smart_queue.py          # Unit tests for 30d smart queue scoring, skip telemetry, cooldowns, & migrations
 ```
 
 ---
@@ -66,7 +69,7 @@ Skylight/
 ### Root, Helpers & Composition
 - **[The_Skylight.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/The_Skylight.py)**: Canonical CLI entry point. Imports and executes `skylight.app.main()`.
 - **[skylight/app.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/app.py)**: Composition root (`SkylightApp`). Instantiates `AppConfig`, `PlayerState`, `Database`, repositories, services, `MusicPlayer`, `LyricsWorker`, and `CommandRegistry`; auto-starts `LyricsWorker` alongside `asyncio.gather(player.run_loop(), user_controls())`.
-- **[skylight/config.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/config.py)**: Defines immutable `AppConfig` and mutable `PlayerState`.
+- **[skylight/config.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/config.py)**: Defines immutable `AppConfig`, JSON-backed `SmartQueueConfig` (`load_smart_queue_config()`), and mutable `PlayerState` (active queue, full `playlist_songs`, `history`, `entry_source`).
 - **[skylight/cli_helpers.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/cli_helpers.py)**: Shared `prompt_yes_no()` and `edit_text_in_editor()` (`$EDITOR` / `nano` / `vi` temp-file helper).
 
 ### Database Layer (`skylight/db/`)
@@ -84,12 +87,13 @@ Skylight/
 - **[skylight/services/duplicates.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/duplicates.py)**: `DuplicateDetector`, YouTube video ID normalization, SHA-256 binary duplicate detection, and normalized near-title matching.
 - **[skylight/services/lyrics.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/lyrics.py)**: Keyless lyrics pipeline (`LRCLIB` -> `lyrics.ovh`), filename normalization, and multi-candidate lookup (`DuckDuckGo/Genius`, `LRCLIB search`, filename heuristic) for `lyrics reset`.
 - **[skylight/services/lyrics_worker.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/lyrics_worker.py)**: `LyricsWorker` background `asyncio` task that starts on launch, prioritizes the active track/queue, and backfills `allsongs` where `lyrics IS NULL AND error IS NULL`.
+- **[skylight/services/smart_queue.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/smart_queue.py)**: `SmartQueueEngine` computing rolling 30-day points (with `artist_bonus_cap` and `legacy_listen` exclusion), 50th-percentile / `<= 0` random selection filtering, persistent song-count cooldowns, and `4+1` weighted + random queue generation.
 - **[skylight/services/qrcode_service.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/qrcode_service.py)**: Renders terminal ASCII QR codes via `qrcode`.
 
 ### Command Registry & Handlers (`skylight/commands/`)
 - **[skylight/commands/registry.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/registry.py)**: `CommandSpec` (with optional `examples`), `CommandContext`, and `CommandRegistry` with longest-trigger-first matching, `audit_log` recording, and auto-generated `help` / `help <topic>`.
 - **[skylight/commands/__init__.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/__init__.py)**: Exports `build_default_registry()`.
-- **[skylight/commands/playback_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/playback_commands.py)**: `pause` (` `, `k`), `next` (`l`), `prev` (`j`), `random` (`R`), `repeat` (`r`), `play`, `upnext` (`>`), `previous` (`<`), `now` (`n`), `queue` (`q`), `shuffle` (`s`).
+- **[skylight/commands/playback_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/playback_commands.py)**: `pause` (` `, `k`), `next` (`l`), `prev` (`j`), `random` (`R`), `repeat` (`r`), `play`, `upnext` (`>`), `previous` (`<`), `now` (`n`), `queue` (`q`), `shuffle` (`s`), `queue mode`, `queue scores`.
 - **[skylight/commands/playlist_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/playlist_commands.py)**: `playlist`, `playlist create`, `playlist select`, `playlist add`, `playlist remove`, `playlist switch`, `playlist description`, `playlist description -e`, `playlist info`, `playlist delete`.
 - **[skylight/commands/media_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/media_commands.py)**: `query`, `download`, `lyrics`, `lyrics -c`, `lyrics search`, `lyrics status`, `lyrics auto`, `lyrics retry`, `lyrics reset`, `duplicates`, `info`, `stats top`, `logs listening`, `logs audit`, `link -c -qr`.
 - **[skylight/commands/system_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/system_commands.py)**: `help` (`h`, `?`), `reload`, `quit` (`Q`), and hidden legacy/debug triggers.
@@ -114,10 +118,11 @@ Skylight/
 
 All timestamps generated by Skylight (`playlist_created_on`, `playlist_last_accessed`, `last_listened_to`, `listening_log.date_time`, `audit_log.date_time`) are stored in **UTC** (`"%Y-%m-%d %H:%M:%S"`).
 
-- **`allsongs`**: `song_id` (PK), `file_directory`, `lyrics`, `artist_name`, `song_name`, `error` (`NULL` = pending, `0` = cached, `1` = failed), `downloaded_from`, `times_listened`, `times_skipped`, `last_listened_to`
-- **`playlist`**: `playlist_id` (PK), `playlist_name`, `playlist_song` (comma-delimited `song_id`s with trailing comma), `playlist_description`, `playlist_created_on`, `playlist_switched_to`, `playlist_songs_listened`, `playlist_last_accessed`, `deleted`
-- **`listening_log`**: `log_id` (PK), `song` (`file_directory`), `date_time`
+- **`allsongs`**: `song_id` (PK), `file_directory`, `lyrics`, `artist_name`, `song_name`, `error` (`NULL` = pending, `0` = cached, `1` = failed), `downloaded_from`, `times_listened`, `times_skipped`, `last_listened_to`, `skips_next`, `skips_shuffle`, `skips_play_other`, `skips_playlist_switch`, `consecutive_skips`, `point_cooldown_until`, `random_cooldown_until`
+- **`playlist`**: `playlist_id` (PK), `playlist_name`, `playlist_song` (comma-delimited `song_id`s with trailing comma), `playlist_description`, `playlist_created_on`, `playlist_switched_to`, `playlist_songs_listened`, `playlist_last_accessed`, `deleted`, `smart_queue_enabled` (`1` for `default`, `0` otherwise)
+- **`listening_log`**: `log_id` (PK), `song` (`file_directory`), `date_time`, `event_type` (`legacy_listen` for pre-v0.4 rows; `listen`, `skipped_to_listen`, `play_cmd_listen`, `replay_listen`, `skip_next`, `skip_shuffle`, `skip_play_other`, `skip_playlist_switch`), `artist_name`
 - **`audit_log`**: `log_id` (PK), `action` (CLI command entered by user), `date_time`
+- **`app_state`**: `key` (PK), `value` (stores `global_play_seq` for persistent cooldown tracking)
 
 ---
 
