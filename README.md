@@ -51,6 +51,10 @@ Future features:
 
 - Recap/stats
 
+- Headphone/Earbud commands
+    - Previous/Next
+    - Safe hearing (something like what Apple has)
+
 Bugs:
 - Not really a bug but the search service is imprecise at times, should find a replacement similar to the 'z' used in terminal.
 - Sometimes for songs with extensive names with parantheses (tell me im okay patrick) the name of the song is saved (slightly) differently than the file name in the database.
