@@ -25,6 +25,7 @@ class PlaylistInfo:
     playlist_type: str = "playlist"
     artist_name: str | None = None
     album_download_error: bool = False
+    album_tracks_json: str | None = None
 
 
 def parse_song_ids(raw: str | None) -> list[str]:
@@ -151,6 +152,7 @@ class PlaylistRepository:
         description: str | None = None,
         *,
         album_download_error: bool = False,
+        album_tracks_json: str | None = None,
     ) -> None:
         """Save an ordered album into ``playlist`` with ``playlist_type='album'``."""
         created_time = utc_now_str()
@@ -173,7 +175,8 @@ class PlaylistRepository:
                         artist_name = COALESCE(?, artist_name),
                         playlist_description = COALESCE(?, playlist_description),
                         smart_queue_enabled = 0,
-                        album_download_error = ?
+                        album_download_error = ?,
+                        album_tracks_json = COALESCE(?, album_tracks_json)
                     WHERE playlist_id = ?
                     """,
                     (
@@ -181,6 +184,7 @@ class PlaylistRepository:
                         artist_name,
                         description,
                         int(album_download_error),
+                        album_tracks_json,
                         existing[0],
                     ),
                 )
@@ -198,9 +202,10 @@ class PlaylistRepository:
                         smart_queue_enabled,
                         playlist_type,
                         artist_name,
-                        album_download_error
+                        album_download_error,
+                        album_tracks_json
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'album', ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'album', ?, ?, ?)
                     """,
                     (
                         album_name,
@@ -212,6 +217,7 @@ class PlaylistRepository:
                         0,
                         artist_name,
                         int(album_download_error),
+                        album_tracks_json,
                     ),
                 )
                 result_label = "successfully created"
@@ -627,7 +633,7 @@ class PlaylistRepository:
                        playlist_songs_listened, playlist_last_accessed,
                        playlist_song, COALESCE(smart_queue_enabled, 0),
                        COALESCE(playlist_type, 'playlist'), artist_name,
-                       COALESCE(album_download_error, 0)
+                       COALESCE(album_download_error, 0), album_tracks_json
                 FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
                   AND COALESCE(playlist_type, 'playlist') = ?
@@ -650,4 +656,5 @@ class PlaylistRepository:
             playlist_type=row[9],
             artist_name=row[10],
             album_download_error=bool(row[11]),
+            album_tracks_json=row[12],
         )

@@ -49,7 +49,9 @@ Future features:
     - Improved search 
     - Have the audit log also capture the output
     - Auto-pause upon output device change (eg. headphones disconnect)
-    - Play again
+    - Play again x times
+    - Play all songs by an artist
+    - 
 
 - Recap/stats
 

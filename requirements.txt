@@ -5,4 +5,4 @@ qrcode[pil]>=8.2
 rapidfuzz>=3.14.3
 requests>=2.32.5
 youtube-search-python>=1.6.6
-yt-dlp>=2026.2.21
+yt-dlp[default]>=2026.2.21

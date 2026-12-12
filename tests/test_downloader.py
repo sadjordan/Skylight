@@ -205,6 +205,37 @@ class DownloaderResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         options = mock_ydl_cls.call_args.args[0]
         self.assertEqual(options["cookiesfrombrowser"], ("firefox",))
+        self.assertEqual(options["remote_components"], ["ejs:github"])
+        self.assertEqual(
+            options["format"], "bestaudio[ext!=mhtml]/bestaudio/best"
+        )
+
+    def test_cookie_session_skips_android_clients(self) -> None:
+        self.assertIn(
+            ["android_vr", "android"],
+            self.downloader._active_client_strategies(),
+        )
+        self.downloader.set_browser_cookies("safari")
+        strategies = self.downloader._active_client_strategies()
+        self.assertNotIn(["android_vr", "android"], strategies)
+        self.assertIn(["web_safari", "tv"], strategies)
+
+    @patch("skylight.services.downloader.yt_dlp.YoutubeDL")
+    def test_format_failure_mentions_yt_dlp_default_hint(
+        self, mock_ydl_cls: MagicMock
+    ) -> None:
+        ydl_instance = MagicMock()
+        ydl_instance.extract_info.side_effect = DownloadError(
+            "ERROR: Requested format is not available."
+        )
+        mock_ydl_cls.return_value.__enter__.return_value = ydl_instance
+
+        with self.assertRaisesRegex(RuntimeError, r'yt-dlp\[default\]'):
+            self.downloader.download_album_track(
+                "https://www.youtube.com/watch?v=raqxI6SBx7c",
+                "Olivia Rodrigo",
+                "drop dead",
+            )
 
     async def test_youtube_auth_command_configures_session_browser(
         self,

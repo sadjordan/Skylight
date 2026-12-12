@@ -78,8 +78,13 @@ class YouTubeDownloader:
     )
     _CLIENT_STRATEGIES: tuple[list[str] | None, ...] = (
         None,
-        ["android_vr", "android", "web_safari"],
-        ["mweb", "tv_embedded"],
+        ["android_vr", "android"],
+        ["tv_simply", "ios"],
+    )
+    _COOKIE_CLIENT_STRATEGIES: tuple[list[str] | None, ...] = (
+        ["web_safari", "tv"],
+        None,
+        ["mweb"],
     )
 
     def __init__(
@@ -106,7 +111,9 @@ class YouTubeDownloader:
     def _base_ydl_opts(
         self, player_clients: list[str] | None = None
     ) -> dict:
-        opts: dict = {}
+        opts: dict = {
+            "remote_components": ["ejs:github"],
+        }
         js_runtimes = build_js_runtimes()
         if js_runtimes:
             opts["js_runtimes"] = js_runtimes
@@ -117,6 +124,11 @@ class YouTubeDownloader:
         if self.cookies_from_browser is not None:
             opts["cookiesfrombrowser"] = (self.cookies_from_browser,)
         return opts
+
+    def _active_client_strategies(self) -> tuple[list[str] | None, ...]:
+        if self.cookies_from_browser is None:
+            return self._CLIENT_STRATEGIES
+        return self._COOKIE_CLIENT_STRATEGIES
 
     @classmethod
     def _is_authentication_error(cls, error: Exception | None) -> bool:
@@ -248,10 +260,10 @@ class YouTubeDownloader:
         """Download ``link`` as MP3 with multi-client retry strategies."""
         last_error: Exception | None = None
         authentication_error: Exception | None = None
-        for clients in self._CLIENT_STRATEGIES:
+        for clients in self._active_client_strategies():
             ydl_opts = {
                 **self._base_ydl_opts(player_clients=clients),
-                "format": "bestaudio/best",
+                "format": "bestaudio[ext!=mhtml]/bestaudio/best",
                 "outtmpl": outtmpl,
                 "postprocessors": [
                     {
@@ -288,9 +300,18 @@ class YouTubeDownloader:
             raise self._authentication_error(
                 authentication_error
             ) from authentication_error
-        raise RuntimeError(
-            f"All YouTube download strategies failed ({last_error})."
-        ) from last_error
+        msg = f"All YouTube download strategies failed ({last_error})."
+        err_lower = str(last_error).casefold()
+        if (
+            "requested format is not available" in err_lower
+            or "signature extraction failed" in err_lower
+            or "no longer supported" in err_lower
+        ):
+            msg += (
+                ' Ensure yt-dlp[default] (yt-dlp-ejs) is up to date in your '
+                'active venv: `pip install -U "yt-dlp[default]"`.'
+            )
+        raise RuntimeError(msg) from last_error
 
     def download_audio_and_register(
         self, link: str, title: str, info: dict | None = None
@@ -347,7 +368,7 @@ class YouTubeDownloader:
         video_details: dict | None = None
         last_error: Exception | None = None
         authentication_error: Exception | None = None
-        for clients in self._CLIENT_STRATEGIES:
+        for clients in self._active_client_strategies():
             try:
                 with yt_dlp.YoutubeDL(
                     self._base_ydl_opts(player_clients=clients)

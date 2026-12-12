@@ -16,6 +16,7 @@ from skylight.services.album_service import (
     AlbumCandidate,
     AlbumTrack,
     ScoredYouTubeCandidate,
+    serialize_album_tracks,
 )
 from skylight.services.downloader import YouTubeAuthenticationRequiredError
 
@@ -78,6 +79,7 @@ class AlbumCommandTests(unittest.IsolatedAsyncioTestCase):
             "Maisie Peters",
             [],
             album_download_error=True,
+            album_tracks_json=serialize_album_tracks(tracks),
         )
 
 
@@ -207,6 +209,39 @@ class AlbumRetryCommandTests(unittest.IsolatedAsyncioTestCase):
             "Florescence", playlist_type="album"
         )
         assert info is not None
+        self.assertEqual(info.song_count, 2)
+
+    async def test_album_retry_uses_persisted_tracks_without_external_search(
+        self,
+    ) -> None:
+        self.playlist_repo.create_album(
+            "Florescence",
+            "Maisie Peters",
+            ["1"],
+            album_download_error=True,
+            album_tracks_json=serialize_album_tracks(self.tracks),
+        )
+        self.album_service.search_albums.reset_mock()
+
+        def finish_download(
+            link: str, artist_name: str, song_name: str
+        ) -> str:
+            return self.song_repo.add_downloaded_song(
+                os.path.join(self.music_dir, f"{song_name}.mp3"),
+                link,
+                artist_name=artist_name,
+                song_name=song_name,
+            )
+
+        self.downloader.download_album_track.side_effect = finish_download
+        await self.registry.dispatch("album retry Florescence", self.ctx)
+
+        self.album_service.search_albums.assert_not_called()
+        info = self.playlist_repo.get_playlist_info(
+            "Florescence", playlist_type="album"
+        )
+        assert info is not None
+        self.assertFalse(info.album_download_error)
         self.assertEqual(info.song_count, 2)
 
 

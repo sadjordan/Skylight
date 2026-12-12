@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
 import requests
+import yt_dlp
 from rapidfuzz import fuzz
 
 _NEGATIVE_KEYWORDS = (
@@ -76,14 +78,49 @@ class AlbumTrack:
 
 @dataclass(frozen=True)
 class AlbumCandidate:
-    """Album search result from iTunes or MusicBrainz."""
+    """Album search result from iTunes, MusicBrainz, Deezer, or YouTube."""
 
     album_id: str
     album_name: str
     artist_name: str
     track_count: int | None
-    source: str  # "itunes" | "musicbrainz"
+    source: str  # "itunes" | "musicbrainz" | "deezer" | "youtube_playlist"
     tracks: tuple[AlbumTrack, ...] = ()
+
+
+def serialize_album_tracks(tracks: list[AlbumTrack]) -> str:
+    """Serialize ordered ``AlbumTrack`` entries to JSON for local retry persistence."""
+    return json.dumps([asdict(track) for track in tracks])
+
+
+def deserialize_album_tracks(raw_json: str | None) -> list[AlbumTrack]:
+    """Deserialize stored JSON tracklist into ordered ``AlbumTrack`` entries."""
+    if not raw_json:
+        return []
+    try:
+        items = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(items, list):
+        return []
+    tracks: list[AlbumTrack] = []
+    for idx, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            continue
+        song_name = str(item.get("song_name") or "").strip()
+        if not song_name:
+            continue
+        tracks.append(
+            AlbumTrack(
+                track_number=int(item.get("track_number") or idx),
+                artist_name=str(
+                    item.get("artist_name") or "Unknown Artist"
+                ).strip(),
+                song_name=song_name,
+                duration_ms=item.get("duration_ms"),
+            )
+        )
+    return tracks
 
 
 @dataclass(frozen=True)
@@ -194,6 +231,8 @@ class AlbumService:
 
     ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
     ITUNES_LOOKUP_URL = "https://itunes.apple.com/lookup"
+    DEEZER_SEARCH_URL = "https://api.deezer.com/search/album"
+    DEEZER_ALBUM_URL = "https://api.deezer.com/album"
     MUSICBRAINZ_RELEASE_URL = "https://musicbrainz.org/ws/2/release"
     _MB_HEADERS = {
         "User-Agent": "SkylightMusicPlayer/0.4 (https://github.com/skylight)"
@@ -202,10 +241,61 @@ class AlbumService:
     def __init__(self, request_timeout: float = 10.0) -> None:
         self.request_timeout = request_timeout
 
+    @staticmethod
+    def _build_fuzzy_musicbrainz_query(
+        album_name: str, artist_name: str, raw_query: str
+    ) -> str:
+        """Build Lucene fuzzy query tolerating single-word spelling typos."""
+        if album_name and artist_name:
+            alb_terms = " ".join(
+                f"{_escape_musicbrainz_value(t)}~"
+                for t in _normalized_text(album_name).split()
+                if len(t) >= 3
+            ) or _escape_musicbrainz_value(album_name)
+            art_terms = " ".join(
+                f"{_escape_musicbrainz_value(t)}~"
+                for t in _normalized_text(artist_name).split()
+                if len(t) >= 3
+            ) or _escape_musicbrainz_value(artist_name)
+            return f"release:({alb_terms}) AND artist:({art_terms})"
+        tokens = [
+            f"{_escape_musicbrainz_value(t)}~"
+            for t in _normalized_text(raw_query).split()
+            if len(t) >= 3
+        ]
+        return " ".join(tokens) if tokens else raw_query
+
+    def _collect_ranked_candidates(
+        self,
+        query: str,
+        candidates: list[AlbumCandidate],
+        *,
+        album_name: str,
+        artist_name: str,
+        seen: set[tuple[str, str]],
+        ranked: list[tuple[float, int, AlbumCandidate]],
+    ) -> None:
+        for candidate in candidates:
+            identity = (
+                _normalized_text(candidate.album_name),
+                _normalized_text(candidate.artist_name),
+            )
+            if identity in seen:
+                continue
+            seen.add(identity)
+            score = self._score_album_candidate(
+                query,
+                candidate,
+                album_name=album_name,
+                artist_name=artist_name,
+            )
+            if score >= 35:
+                ranked.append((score, len(ranked), candidate))
+
     def search_albums(
         self, query: str, limit: int = 10
     ) -> list[AlbumCandidate]:
-        """Search both providers and rank results by album and artist relevance."""
+        """Search iTunes, MusicBrainz, Deezer, and YouTube playlists with typo fallbacks."""
         query_parts = _ALBUM_BY_ARTIST_RE.match(query)
         if query_parts:
             album_name = query_parts.group("album").strip()
@@ -221,31 +311,72 @@ class AlbumService:
             musicbrainz_query = provider_query
 
         provider_limit = min(max(limit * 3, 25), 50)
-        results = [
+        ranked: list[tuple[float, int, AlbumCandidate]] = []
+        seen: set[tuple[str, str]] = set()
+
+        # Pass 1: primary providers (iTunes, MusicBrainz, Deezer)
+        pass1_results = [
             *self._search_itunes(provider_query, limit=provider_limit),
             *self._search_musicbrainz(
                 musicbrainz_query, limit=provider_limit
             ),
+            *self._search_deezer(provider_query, limit=provider_limit),
         ]
+        self._collect_ranked_candidates(
+            query,
+            pass1_results,
+            album_name=album_name,
+            artist_name=artist_name,
+            seen=seen,
+            ranked=ranked,
+        )
 
-        ranked: list[tuple[float, int, AlbumCandidate]] = []
-        seen: set[tuple[str, str]] = set()
-        for order, candidate in enumerate(results):
-            identity = (
-                _normalized_text(candidate.album_name),
-                _normalized_text(candidate.artist_name),
+        # Pass 2: typo & less-popular fallback (fuzzy MusicBrainz + album-only search)
+        best_score = max((item[0] for item in ranked), default=0.0)
+        if not ranked or best_score < 70.0:
+            pass2_results: list[AlbumCandidate] = []
+            fuzzy_mb = self._build_fuzzy_musicbrainz_query(
+                album_name, artist_name, provider_query
             )
-            if identity in seen:
-                continue
-            seen.add(identity)
-            score = self._score_album_candidate(
+            if fuzzy_mb != musicbrainz_query:
+                pass2_results.extend(
+                    self._search_musicbrainz(fuzzy_mb, limit=provider_limit)
+                )
+            if album_name:
+                pass2_results.extend(
+                    self._search_itunes(album_name, limit=provider_limit)
+                )
+                pass2_results.extend(
+                    self._search_deezer(album_name, limit=provider_limit)
+                )
+                pass2_results.extend(
+                    self._search_musicbrainz(
+                        f'release:("{_escape_musicbrainz_value(album_name)}")',
+                        limit=provider_limit,
+                    )
+                )
+            self._collect_ranked_candidates(
                 query,
-                candidate,
+                pass2_results,
                 album_name=album_name,
                 artist_name=artist_name,
+                seen=seen,
+                ranked=ranked,
             )
-            if score >= 35:
-                ranked.append((score, order, candidate))
+
+        # Pass 3: YouTube playlist fallback for unreleased/obscure albums
+        if not ranked:
+            yt_albums = self._search_youtube_playlists(
+                provider_query, limit=min(limit, 5)
+            )
+            self._collect_ranked_candidates(
+                query,
+                yt_albums,
+                album_name=album_name,
+                artist_name=artist_name,
+                seen=seen,
+                ranked=ranked,
+            )
 
         ranked.sort(
             key=lambda item: (
@@ -365,6 +496,77 @@ class AlbumService:
             )
         return albums
 
+    def _search_deezer(
+        self, query: str, limit: int = 10
+    ) -> list[AlbumCandidate]:
+        try:
+            resp = requests.get(
+                self.DEEZER_SEARCH_URL,
+                params={"q": query, "limit": limit},
+                timeout=self.request_timeout,
+            )
+            resp.raise_for_status()
+            items = resp.json().get("data") or []
+        except (requests.RequestException, ValueError):
+            return []
+
+        albums: list[AlbumCandidate] = []
+        for item in items:
+            aid = item.get("id")
+            title = str(item.get("title") or "").strip()
+            artist_obj = item.get("artist") or {}
+            artist = str(artist_obj.get("name") or "").strip()
+            if not aid or not title:
+                continue
+            albums.append(
+                AlbumCandidate(
+                    album_id=str(aid),
+                    album_name=title,
+                    artist_name=artist or "Unknown Artist",
+                    track_count=item.get("nb_tracks"),
+                    source="deezer",
+                )
+            )
+        return albums
+
+    def _search_youtube_playlists(
+        self, query: str, limit: int = 5
+    ) -> list[AlbumCandidate]:
+        """Search YouTube for album playlists as a fallback for obscure releases."""
+        try:
+            from youtubesearchpython import PlaylistsSearch
+
+            res = PlaylistsSearch(f"{query} album", limit=limit).result()
+            playlists = (res or {}).get("result") or []
+        except Exception:
+            playlists = []
+
+        albums: list[AlbumCandidate] = []
+        for pl in playlists[:limit]:
+            pl_id = str(pl.get("id") or "").strip()
+            pl_link = str(pl.get("link") or "").strip()
+            title = str(pl.get("title") or "").strip()
+            channel = (pl.get("channel") or {}).get("name") or "Unknown Artist"
+            raw_count = pl.get("videoCount")
+            track_count = (
+                int(raw_count)
+                if isinstance(raw_count, int)
+                or (isinstance(raw_count, str) and raw_count.isdigit())
+                else None
+            )
+            if not (pl_id or pl_link) or not title:
+                continue
+            albums.append(
+                AlbumCandidate(
+                    album_id=pl_link or f"https://www.youtube.com/playlist?list={pl_id}",
+                    album_name=title,
+                    artist_name=str(channel).strip(),
+                    track_count=track_count,
+                    source="youtube_playlist",
+                )
+            )
+        return albums
+
     def fetch_album_tracks(self, album: AlbumCandidate) -> list[AlbumTrack]:
         """Fetch ordered tracklist ``1..N`` for ``album``."""
         if album.tracks:
@@ -373,7 +575,90 @@ class AlbumService:
             return self._fetch_itunes_tracks(album)
         if album.source == "musicbrainz":
             return self._fetch_musicbrainz_tracks(album)
+        if album.source == "deezer":
+            return self._fetch_deezer_tracks(album)
+        if album.source == "youtube_playlist":
+            return self._fetch_youtube_playlist_tracks(album)
         return []
+
+    def _fetch_deezer_tracks(self, album: AlbumCandidate) -> list[AlbumTrack]:
+        try:
+            resp = requests.get(
+                f"{self.DEEZER_ALBUM_URL}/{album.album_id}/tracks",
+                params={"limit": 100},
+                timeout=self.request_timeout,
+            )
+            resp.raise_for_status()
+            items = resp.json().get("data") or []
+        except (requests.RequestException, ValueError):
+            return []
+
+        tracks: list[AlbumTrack] = []
+        for idx, item in enumerate(items, start=1):
+            title = str(item.get("title") or "").strip()
+            if not title:
+                continue
+            artist_obj = item.get("artist") or {}
+            artist = str(
+                artist_obj.get("name") or album.artist_name
+            ).strip()
+            dur_sec = item.get("duration")
+            duration_ms = (
+                int(dur_sec) * 1000 if isinstance(dur_sec, (int, float)) and dur_sec > 0 else None
+            )
+            tracks.append(
+                AlbumTrack(
+                    track_number=idx,
+                    artist_name=artist,
+                    song_name=title,
+                    duration_ms=duration_ms,
+                )
+            )
+        return tracks
+
+    def _fetch_youtube_playlist_tracks(
+        self, album: AlbumCandidate
+    ) -> list[AlbumTrack]:
+        opts = {
+            "quiet": True,
+            "extract_flat": True,
+            "skip_download": True,
+        }
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(album.album_id, download=False)
+        except Exception:
+            return []
+
+        entries = (info or {}).get("entries") or []
+        tracks: list[AlbumTrack] = []
+        for idx, entry in enumerate(entries, start=1):
+            if not entry:
+                continue
+            raw_title = str(entry.get("title") or "").strip()
+            if not raw_title:
+                continue
+            artist = album.artist_name
+            song_name = raw_title
+            if " - " in raw_title:
+                left, right = raw_title.split(" - ", 1)
+                if left.strip() and right.strip():
+                    artist, song_name = left.strip(), right.strip()
+            dur_sec = entry.get("duration")
+            duration_ms = (
+                int(dur_sec) * 1000
+                if isinstance(dur_sec, (int, float)) and dur_sec > 0
+                else None
+            )
+            tracks.append(
+                AlbumTrack(
+                    track_number=idx,
+                    artist_name=artist,
+                    song_name=song_name,
+                    duration_ms=duration_ms,
+                )
+            )
+        return tracks
 
     def _fetch_itunes_tracks(self, album: AlbumCandidate) -> list[AlbumTrack]:
         try:

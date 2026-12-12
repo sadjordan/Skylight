@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from skylight.cli_helpers import prompt_yes_no
 from skylight.commands.registry import CommandContext, CommandRegistry
-from skylight.services.album_service import AlbumTrack
+from skylight.services.album_service import (
+    AlbumTrack,
+    deserialize_album_tracks,
+    serialize_album_tracks,
+)
 from skylight.services.downloader import YouTubeAuthenticationRequiredError
 
 
@@ -170,11 +174,13 @@ def register_album_commands(registry: CommandRegistry) -> None:
         album_song_ids, failed_tracks, authentication_required = (
             _download_album_tracks(ctx, tracks)
         )
+        tracks_json = serialize_album_tracks(tracks)
         ctx.playlist_repo.create_album(
             selected.album_name,
             selected.artist_name,
             album_song_ids,
             album_download_error=bool(failed_tracks),
+            album_tracks_json=tracks_json,
         )
         _print_failed_album_tracks(failed_tracks, authentication_required)
         if not album_song_ids:
@@ -211,37 +217,43 @@ def register_album_commands(registry: CommandRegistry) -> None:
         if info is None:
             print(f"Album '{album_name}' not found.")
             return
-        query = album_name
-        known_artist = info.artist_name
-        if known_artist and known_artist.casefold() != "unknown artist":
-            query = f"{album_name} by {known_artist}"
-        candidates = ctx.album_service.search_albums(query, limit=10)
-        matching_albums = [
-            candidate
-            for candidate in candidates
-            if candidate.album_name.strip().casefold()
-            == album_name.strip().casefold()
-            and (
-                not known_artist
-                or known_artist.casefold() == "unknown artist"
-                or candidate.artist_name.strip().casefold()
-                == known_artist.strip().casefold()
-            )
-        ]
-        if not matching_albums:
-            print(
-                f"Could not find the original album metadata for '{album_name}'; "
-                "the retry status is unchanged."
-            )
-            return
 
-        tracks = ctx.album_service.fetch_album_tracks(matching_albums[0])
+        tracks = deserialize_album_tracks(info.album_tracks_json)
+        tracks_json_to_save: str | None = None
         if not tracks:
-            print(
-                f"Could not retrieve the tracklist for '{album_name}'; "
-                "the retry status is unchanged."
-            )
-            return
+            query = album_name
+            known_artist = info.artist_name
+            if known_artist and known_artist.casefold() != "unknown artist":
+                query = f"{album_name} by {known_artist}"
+            candidates = ctx.album_service.search_albums(query, limit=10)
+            matching_albums = [
+                candidate
+                for candidate in candidates
+                if candidate.album_name.strip().casefold()
+                == album_name.strip().casefold()
+                and (
+                    not known_artist
+                    or known_artist.casefold() == "unknown artist"
+                    or candidate.artist_name.strip().casefold()
+                    == known_artist.strip().casefold()
+                )
+            ]
+            if not matching_albums:
+                print(
+                    f"Could not find the original album metadata for '{album_name}'; "
+                    "the retry status is unchanged."
+                )
+                return
+
+            tracks = ctx.album_service.fetch_album_tracks(matching_albums[0])
+            if not tracks:
+                print(
+                    f"Could not retrieve the tracklist for '{album_name}'; "
+                    "the retry status is unchanged."
+                )
+                return
+            tracks_json_to_save = serialize_album_tracks(tracks)
+
         action = (
             "Retrying failed tracks for"
             if info.album_download_error
@@ -256,6 +268,7 @@ def register_album_commands(registry: CommandRegistry) -> None:
             info.artist_name,
             song_ids,
             album_download_error=bool(failed_tracks),
+            album_tracks_json=tracks_json_to_save,
         )
         _print_failed_album_tracks(failed_tracks, authentication_required)
         if failed_tracks:
