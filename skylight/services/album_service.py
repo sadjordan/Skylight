@@ -28,6 +28,17 @@ _NEGATIVE_KEYWORDS = (
 )
 _VIDEO_NOISE_KEYWORDS = ("official video", "music video", "official mv")
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_ALBUM_BY_ARTIST_RE = re.compile(
+    r"^\s*(?P<album>.+?)\s+by\s+(?P<artist>.+?)\s*$", re.IGNORECASE
+)
+
+
+def _normalized_text(value: str) -> str:
+    return " ".join(re.sub(r"[^\w]+", " ", value.casefold()).split())
+
+
+def _escape_musicbrainz_value(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def sanitize_filename_component(value: str) -> str:
@@ -194,11 +205,95 @@ class AlbumService:
     def search_albums(
         self, query: str, limit: int = 10
     ) -> list[AlbumCandidate]:
-        """Search albums via keyless iTunes Search API, falling back to MusicBrainz."""
-        itunes_results = self._search_itunes(query, limit=limit)
-        if itunes_results:
-            return itunes_results
-        return self._search_musicbrainz(query, limit=limit)
+        """Search both providers and rank results by album and artist relevance."""
+        query_parts = _ALBUM_BY_ARTIST_RE.match(query)
+        if query_parts:
+            album_name = query_parts.group("album").strip()
+            artist_name = query_parts.group("artist").strip()
+            provider_query = f"{album_name} {artist_name}"
+            musicbrainz_query = (
+                f'release:"{_escape_musicbrainz_value(album_name)}" AND '
+                f'artist:"{_escape_musicbrainz_value(artist_name)}"'
+            )
+        else:
+            album_name = artist_name = ""
+            provider_query = query.strip()
+            musicbrainz_query = provider_query
+
+        provider_limit = min(max(limit * 3, 25), 50)
+        results = [
+            *self._search_itunes(provider_query, limit=provider_limit),
+            *self._search_musicbrainz(
+                musicbrainz_query, limit=provider_limit
+            ),
+        ]
+
+        ranked: list[tuple[float, int, AlbumCandidate]] = []
+        seen: set[tuple[str, str]] = set()
+        for order, candidate in enumerate(results):
+            identity = (
+                _normalized_text(candidate.album_name),
+                _normalized_text(candidate.artist_name),
+            )
+            if identity in seen:
+                continue
+            seen.add(identity)
+            score = self._score_album_candidate(
+                query,
+                candidate,
+                album_name=album_name,
+                artist_name=artist_name,
+            )
+            if score >= 35:
+                ranked.append((score, order, candidate))
+
+        ranked.sort(
+            key=lambda item: (
+                -item[0],
+                -(item[2].track_count or 0),
+                item[1],
+            )
+        )
+        return [candidate for _score, _order, candidate in ranked[:limit]]
+
+    @staticmethod
+    def _score_album_candidate(
+        query: str,
+        candidate: AlbumCandidate,
+        *,
+        album_name: str = "",
+        artist_name: str = "",
+    ) -> float:
+        """Score title and artist together so artist-only hits do not dominate."""
+        if album_name and artist_name:
+            title_score = fuzz.WRatio(album_name, candidate.album_name)
+            artist_score = fuzz.WRatio(artist_name, candidate.artist_name)
+            score = title_score * 0.65 + artist_score * 0.35
+            if title_score < 50:
+                score -= 30
+            if artist_score < 50:
+                score -= 20
+            return score
+
+        best_score = float(fuzz.WRatio(query, candidate.album_name))
+        words = query.split()
+        for split_at in range(1, len(words)):
+            left = " ".join(words[:split_at])
+            right = " ".join(words[split_at:])
+            for title_query, artist_query in ((left, right), (right, left)):
+                title_score = fuzz.WRatio(
+                    title_query, candidate.album_name
+                )
+                artist_score = fuzz.WRatio(
+                    artist_query, candidate.artist_name
+                )
+                split_score = title_score * 0.65 + artist_score * 0.35
+                if title_score < 50:
+                    split_score -= 30
+                if artist_score < 50:
+                    split_score -= 20
+                best_score = max(best_score, split_score)
+        return best_score
 
     def _search_itunes(
         self, query: str, limit: int = 10

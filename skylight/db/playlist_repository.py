@@ -24,6 +24,7 @@ class PlaylistInfo:
     smart_queue_enabled: bool = False
     playlist_type: str = "playlist"
     artist_name: str | None = None
+    album_download_error: bool = False
 
 
 def parse_song_ids(raw: str | None) -> list[str]:
@@ -148,6 +149,8 @@ class PlaylistRepository:
         artist_name: str | None,
         song_ids: list[str],
         description: str | None = None,
+        *,
+        album_download_error: bool = False,
     ) -> None:
         """Save an ordered album into ``playlist`` with ``playlist_type='album'``."""
         created_time = utc_now_str()
@@ -169,12 +172,19 @@ class PlaylistRepository:
                     SET playlist_song = ?,
                         artist_name = COALESCE(?, artist_name),
                         playlist_description = COALESCE(?, playlist_description),
-                        smart_queue_enabled = 0
+                        smart_queue_enabled = 0,
+                        album_download_error = ?
                     WHERE playlist_id = ?
                     """,
-                    (pk_string, artist_name, description, existing[0]),
+                    (
+                        pk_string,
+                        artist_name,
+                        description,
+                        int(album_download_error),
+                        existing[0],
+                    ),
                 )
-                print(f"Album {album_name} updated with {len(song_ids)} track(s)!")
+                result_label = "updated"
             else:
                 cursor.execute(
                     """
@@ -187,9 +197,10 @@ class PlaylistRepository:
                         playlist_songs_listened,
                         smart_queue_enabled,
                         playlist_type,
-                        artist_name
+                        artist_name,
+                        album_download_error
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'album', ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'album', ?, ?)
                     """,
                     (
                         album_name,
@@ -200,12 +211,17 @@ class PlaylistRepository:
                         0,
                         0,
                         artist_name,
+                        int(album_download_error),
                     ),
                 )
-                print(
-                    f"Album {album_name} successfully created with "
-                    f"{len(song_ids)} track(s)!"
-                )
+                result_label = "successfully created"
+            incomplete_label = (
+                " (download incomplete)" if album_download_error else ""
+            )
+            print(
+                f"Album {album_name} {result_label} with {len(song_ids)} "
+                f"track(s){incomplete_label}!"
+            )
             conn.commit()
 
     def universal_playlist(self) -> None:
@@ -610,7 +626,8 @@ class PlaylistRepository:
                        playlist_created_on, playlist_switched_to,
                        playlist_songs_listened, playlist_last_accessed,
                        playlist_song, COALESCE(smart_queue_enabled, 0),
-                       COALESCE(playlist_type, 'playlist'), artist_name
+                       COALESCE(playlist_type, 'playlist'), artist_name,
+                       COALESCE(album_download_error, 0)
                 FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
                   AND COALESCE(playlist_type, 'playlist') = ?
@@ -632,4 +649,5 @@ class PlaylistRepository:
             smart_queue_enabled=bool(row[8]),
             playlist_type=row[9],
             artist_name=row[10],
+            album_download_error=bool(row[11]),
         )

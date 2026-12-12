@@ -15,8 +15,7 @@ Skylight/
 ├── Documentation/
 │   ├── ARCHITECTURE.md              # This file: architecture, responsibilities, and bug log
 │   ├── Change_Log.md                # Change log
-│   ├── Documentation.md             # Version 0.1–0.2 historical design notes
-│   └── Version Notes/               # Per-version notes (0.2.md, 0.3.md)
+│   └── Version Notes/               # Per-version notes (0.2.md, 0.3.md, 0.4.md)
 ├── README.md                        # Feature list, roadmap, and notes
 ├── requirements.txt                 # Python dependencies
 ├── songs.db                         # SQLite database (allsongs, playlist, listening_log, audit_log)
@@ -37,8 +36,9 @@ Skylight/
 │   │   └── player.py                # pygame.mixer playback loop, queue controls, play/skip telemetry
 │   ├── services/
 │   │   ├── __init__.py              # Package marker
+│   │   ├── album_service.py         # iTunes/MusicBrainz album discovery and YouTube candidate ranking
 │   │   ├── search.py                # RapidFuzz fuzzy search (filename + metadata) & queue index lookup
-│   │   ├── downloader.py            # YouTube search (VideosSearch + yt-dlp fallback), MP3 download, dup guard
+│   │   ├── downloader.py            # YouTube search/download, transient retries, optional browser cookies, dup guard
 │   │   ├── duplicates.py            # Download duplicate check & SHA-256 / near-title library scanner
 │   │   ├── lyrics.py                # Keyless LRCLIB -> lyrics.ovh fallback chain & candidate lookup
 │   │   ├── lyrics_worker.py         # Auto-starting background asyncio worker for missing lyrics
@@ -46,6 +46,7 @@ Skylight/
 │   │   └── qrcode_service.py        # Terminal ASCII QR rendering
 │   └── commands/
 │       ├── __init__.py              # Exports CommandRegistry, CommandSpec, CommandContext, build_default_registry
+│       ├── album_commands.py        # Album search, ordered download, listing, playback, and info commands
 │       ├── registry.py              # Command matching, dispatch, audit logging, and auto-generated `help`
 │       ├── playback_commands.py     # Playback, queue-inspection, `queue mode`, and `queue scores` commands
 │       ├── playlist_commands.py     # Playlist management & `playlist info` commands
@@ -54,8 +55,10 @@ Skylight/
 └── tests/
     ├── __init__.py                  # Test package marker
     ├── test_registry.py             # Unit tests for CommandRegistry & help formatting
-    ├── test_repositories.py         # Unit tests for Database, repositories, logs, sync, descriptions, & stats
+    ├── test_repositories.py         # Unit tests for database migrations, repositories, logs, sync, and stats
     ├── test_player_and_search.py    # Unit tests for MusicPlayer & fuzzy/metadata search helpers
+    ├── test_album_service.py        # Album provider query, merging, and relevance-ranking tests
+    ├── test_album_commands.py       # Album download authentication-failure handling
     ├── test_lyrics.py               # Unit tests for keyless lyrics fallback, worker, & `lyrics reset`
     ├── test_duplicates.py           # Unit tests for duplicate detection & download duplicate guard
     ├── test_downloader.py           # Unit tests for yt-dlp fallbacks, JS runtimes, & query error handling
@@ -82,8 +85,9 @@ Skylight/
 - **[skylight/audio/player.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/audio/player.py)**: Owns `MusicPlayer`. Wraps `pygame.mixer` calls, syncs `music/` and populates the queue on playlist load, handles empty playlists safely, and records `times_listened` / `last_listened_to` / `times_skipped` / `playlist_songs_listened` plus `listening_log` entries.
 
 ### Services (`skylight/services/`)
+- **[skylight/services/album_service.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/album_service.py)**: Searches iTunes and MusicBrainz together, ranks and deduplicates album results using title and artist relevance (including album-by-artist queries), fetches ordered tracklists, and ranks YouTube track candidates.
 - **[skylight/services/search.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/search.py)**: Fuzzy matching via `rapidfuzz` across filenames and optional `"artist - song_name"` metadata, plus queue index resolution.
-- **[skylight/services/downloader.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/downloader.py)**: `YouTubeDownloader` with `node`/`deno` JS runtime detection, `VideosSearch` → `yt-dlp` `ytsearch` fallback, multi-client `yt-dlp` retry strategies, sanitized filename resolution via `prepare_filename()`, pre-download duplicate checks, and `artist_name` / `song_name` metadata extraction.
+- **[skylight/services/downloader.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/downloader.py)**: `YouTubeDownloader` with `node`/`deno` JS runtime detection, `VideosSearch` → `yt-dlp` `ytsearch` fallback, multi-client strategies, bounded retries for transient download errors, explicit session-only browser-cookie configuration, sanitized filename resolution via `prepare_filename()`, pre-download duplicate checks, and `artist_name` / `song_name` metadata extraction.
 - **[skylight/services/duplicates.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/duplicates.py)**: `DuplicateDetector`, YouTube video ID normalization, SHA-256 binary duplicate detection, and normalized near-title matching.
 - **[skylight/services/lyrics.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/lyrics.py)**: Keyless lyrics pipeline (`LRCLIB` -> `lyrics.ovh`), filename normalization, and multi-candidate lookup (`DuckDuckGo/Genius`, `LRCLIB search`, filename heuristic) for `lyrics reset`.
 - **[skylight/services/lyrics_worker.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/services/lyrics_worker.py)**: `LyricsWorker` background `asyncio` task that starts on launch, prioritizes the active track/queue, and backfills `allsongs` where `lyrics IS NULL AND error IS NULL`.
@@ -93,9 +97,10 @@ Skylight/
 ### Command Registry & Handlers (`skylight/commands/`)
 - **[skylight/commands/registry.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/registry.py)**: `CommandSpec` (with optional `examples`), `CommandContext`, and `CommandRegistry` with longest-trigger-first matching, `audit_log` recording, and auto-generated `help` / `help <topic>`.
 - **[skylight/commands/__init__.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/__init__.py)**: Exports `build_default_registry()`.
+- **[skylight/commands/album_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/album_commands.py)**: `query album`, ordered album download, `album retry`, `album`, `album play`, and `album info`; failed album downloads are marked for retry.
 - **[skylight/commands/playback_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/playback_commands.py)**: `pause` (` `, `k`), `next` (`l`), `prev` (`j`), `random` (`R`), `repeat` (`r`), `play`, `upnext` (`>`), `previous` (`<`), `now` (`n`), `queue` (`q`), `shuffle` (`s`), `queue mode`, `queue scores`.
 - **[skylight/commands/playlist_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/playlist_commands.py)**: `playlist`, `playlist create`, `playlist select`, `playlist add`, `playlist remove`, `playlist switch`, `playlist description`, `playlist description -e`, `playlist info`, `playlist delete`.
-- **[skylight/commands/media_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/media_commands.py)**: `query`, `download`, `lyrics`, `lyrics -c`, `lyrics search`, `lyrics status`, `lyrics auto`, `lyrics retry`, `lyrics reset`, `duplicates`, `info`, `stats top`, `logs listening`, `logs audit`, `link -c -qr`.
+- **[skylight/commands/media_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/media_commands.py)**: `query`, `download`, `youtube auth`, `lyrics`, `lyrics -c`, `lyrics search`, `lyrics status`, `lyrics auto`, `lyrics retry`, `lyrics reset`, `duplicates`, `info`, `stats top`, `logs listening`, `logs audit`, `link -c -qr`.
 - **[skylight/commands/system_commands.py](file:///Users/jordan/Desktop/Live_Projects/Skylight/skylight/commands/system_commands.py)**: `help` (`h`, `?`), `reload`, `quit` (`Q`), and hidden legacy/debug triggers.
 
 ---
@@ -119,7 +124,7 @@ Skylight/
 All timestamps generated by Skylight (`playlist_created_on`, `playlist_last_accessed`, `last_listened_to`, `listening_log.date_time`, `audit_log.date_time`) are stored in **UTC** (`"%Y-%m-%d %H:%M:%S"`).
 
 - **`allsongs`**: `song_id` (PK), `file_directory`, `lyrics`, `artist_name`, `song_name`, `error` (`NULL` = pending, `0` = cached, `1` = failed), `downloaded_from`, `times_listened`, `times_skipped`, `last_listened_to`, `skips_next`, `skips_shuffle`, `skips_play_other`, `skips_playlist_switch`, `consecutive_skips`, `point_cooldown_until`, `random_cooldown_until`
-- **`playlist`**: `playlist_id` (PK), `playlist_name`, `playlist_song` (comma-delimited `song_id`s with trailing comma), `playlist_description`, `playlist_created_on`, `playlist_switched_to`, `playlist_songs_listened`, `playlist_last_accessed`, `deleted`, `smart_queue_enabled` (`1` for `default`, `0` otherwise)
+- **`playlist`**: `playlist_id` (PK), `playlist_name`, `playlist_song` (comma-delimited `song_id`s with trailing comma), `playlist_description`, `playlist_created_on`, `playlist_switched_to`, `playlist_songs_listened`, `playlist_last_accessed`, `deleted`, `smart_queue_enabled` (`1` for `default`, `0` otherwise), `playlist_type` (`playlist` or `album`), `artist_name`, `album_download_error` (`1` if one or more album tracks failed, otherwise `0`)
 - **`listening_log`**: `log_id` (PK), `song` (`file_directory`), `date_time`, `event_type` (`legacy_listen` for pre-v0.4 rows; `listen`, `skipped_to_listen`, `play_cmd_listen`, `replay_listen`, `skip_next`, `skip_shuffle`, `skip_play_other`, `skip_playlist_switch`), `artist_name`
 - **`audit_log`**: `log_id` (PK), `action` (CLI command entered by user), `date_time`
 - **`app_state`**: `key` (PK), `value` (stores `global_play_seq` for persistent cooldown tracking)
@@ -134,3 +139,7 @@ All timestamps generated by Skylight (`playlist_created_on`, `playlist_last_acce
    - Preserves the `count != 0` `+ 1` index adjustment from the original script; needs end-to-end interactive verification.
 3. **Local `.venv` runtime note**:
    - In the current Python 3.14.2 `.venv`, `pygame.mixer` is unavailable (`NotImplementedError: mixer module not available`), so live audio playback requires a Python/pygame build with `SDL_mixer` support.
+4. **Album search and download reliability**:
+   - Album discovery queries iTunes and MusicBrainz, ranks candidates using both album and artist relevance, and supports `album by artist` as well as unseparated album/artist text. Metadata-provider results do not guarantee that a matching YouTube recording is available.
+   - Downloads retry transient yt-dlp failures at most twice per player-client strategy. Authentication, unavailable media, and unsupported-client failures are not treated as transient. If YouTube requests sign-in, `youtube auth <browser>` explicitly enables cookies from an already signed-in supported browser for the current app session; `youtube auth off` disables them. Browser cookies are off by default and are never persisted by Skylight.
+   - Incomplete album rows retain `album_download_error = 1`, including when no tracks succeeded. `album retry <album name>` re-fetches its metadata, skips tracks already in the library, retries missing tracks, and clears the flag only after all tracks are available. Migrated rows default to `0`; the retry command still checks their catalog tracklist against the library to detect older incomplete albums.

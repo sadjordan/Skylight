@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -146,6 +147,32 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(info.last_accessed, "2026-12-01 17:05:00")
         self.assertEqual(info.song_count, 1)
 
+    def test_album_download_error_status_persists_and_clears(self) -> None:
+        self.playlist_repo.create_album(
+            "Florescence",
+            "Maisie Peters",
+            [],
+            album_download_error=True,
+        )
+        info = self.playlist_repo.get_playlist_info(
+            "Florescence", playlist_type="album"
+        )
+        assert info is not None
+        self.assertTrue(info.album_download_error)
+
+        self.playlist_repo.create_album(
+            "Florescence",
+            "Maisie Peters",
+            ["1", "2"],
+            album_download_error=False,
+        )
+        info = self.playlist_repo.get_playlist_info(
+            "Florescence", playlist_type="album"
+        )
+        assert info is not None
+        self.assertFalse(info.album_download_error)
+        self.assertEqual(info.song_count, 2)
+
     def test_listening_log_and_audit_log(self) -> None:
         log_repo = LogRepository(self.db)
         log_repo.log_listen(
@@ -162,6 +189,55 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(len(audit), 1)
         self.assertEqual(audit[0].action, "play Starlight")
         self.assertEqual(audit[0].date_time, "2026-12-01 18:01:00")
+
+
+class DatabaseMigrationTests(unittest.TestCase):
+    """Verify legacy playlist tables gain album download status safely."""
+
+    def test_initialize_adds_album_download_error_to_existing_playlist(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = os.path.join(temp_dir, "legacy.db")
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE playlist (
+                        playlist_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        playlist_name TEXT NOT NULL,
+                        playlist_song TEXT,
+                        playlist_description TEXT,
+                        playlist_created_on TEXT NOT NULL,
+                        playlist_switched_to INTEGER NOT NULL,
+                        playlist_songs_listened INTEGER NOT NULL,
+                        playlist_last_accessed TEXT,
+                        deleted INTEGER DEFAULT 0,
+                        smart_queue_enabled INTEGER DEFAULT 0,
+                        playlist_type TEXT DEFAULT 'playlist',
+                        artist_name TEXT
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO playlist (
+                        playlist_name, playlist_created_on,
+                        playlist_switched_to, playlist_songs_listened
+                    )
+                    VALUES ('Florescence', '2026-12-01 00:00:00', 0, 0)
+                    """
+                )
+
+            Database(db_path).initialize()
+
+            with sqlite3.connect(db_path) as conn:
+                columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(playlist)")
+                }
+                status = conn.execute(
+                    "SELECT album_download_error FROM playlist"
+                ).fetchone()[0]
+
+        self.assertIn("album_download_error", columns)
+        self.assertEqual(status, 0)
 
 
 class AuditDispatchTests(unittest.IsolatedAsyncioTestCase):

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
 import yt_dlp
+from yt_dlp.cookies import SUPPORTED_BROWSERS
 from yt_dlp.utils import DownloadError
 from youtubesearchpython import VideosSearch
 
@@ -15,6 +17,10 @@ from skylight.config import AppConfig
 from skylight.db.song_repository import SongRepository
 from skylight.services.album_service import sanitize_filename_component
 from skylight.services.duplicates import DuplicateDetector
+
+
+class YouTubeAuthenticationRequiredError(RuntimeError):
+    """Raised when YouTube requires an authenticated browser session."""
 
 
 def _extract_artist_title_from_info(
@@ -48,6 +54,28 @@ def build_js_runtimes() -> dict[str, dict[str, str | None]]:
 class YouTubeDownloader:
     """Handles searching YouTube and downloading MP3 audio via ``yt-dlp``."""
 
+    COOKIE_BROWSER_SOURCES = tuple(sorted(SUPPORTED_BROWSERS))
+    _MAX_TRANSIENT_RETRIES = 2
+    _RETRYABLE_ERROR_MARKERS = (
+        "the page needs to be reloaded",
+        "temporarily unavailable",
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection aborted",
+        "remote end closed connection",
+        "network is unreachable",
+        "http error 429",
+        "http error 500",
+        "http error 502",
+        "http error 503",
+        "http error 504",
+    )
+    _AUTH_ERROR_MARKERS = (
+        "sign in to confirm",
+        "login required",
+        "authentication required",
+    )
     _CLIENT_STRATEGIES: tuple[list[str] | None, ...] = (
         None,
         ["android_vr", "android", "web_safari"],
@@ -63,6 +91,17 @@ class YouTubeDownloader:
         self.config = config
         self.song_repo = song_repo
         self.duplicate_detector = duplicate_detector
+        self.cookies_from_browser: str | None = None
+
+    def set_browser_cookies(self, browser: str | None) -> None:
+        """Enable or disable yt-dlp browser-cookie use for this app session."""
+        if browser is None:
+            self.cookies_from_browser = None
+            return
+        normalized = browser.strip().lower()
+        if normalized not in self.COOKIE_BROWSER_SOURCES:
+            raise ValueError(f"Unsupported browser: {browser}")
+        self.cookies_from_browser = normalized
 
     def _base_ydl_opts(
         self, player_clients: list[str] | None = None
@@ -75,7 +114,38 @@ class YouTubeDownloader:
             opts["extractor_args"] = {
                 "youtube": {"player_client": player_clients}
             }
+        if self.cookies_from_browser is not None:
+            opts["cookiesfrombrowser"] = (self.cookies_from_browser,)
         return opts
+
+    @classmethod
+    def _is_authentication_error(cls, error: Exception | None) -> bool:
+        message = str(error).casefold()
+        return any(marker in message for marker in cls._AUTH_ERROR_MARKERS)
+
+    @classmethod
+    def _is_retryable_download_error(cls, error: Exception) -> bool:
+        message = str(error).casefold()
+        return any(marker in message for marker in cls._RETRYABLE_ERROR_MARKERS)
+
+    def _authentication_error(
+        self, error: Exception
+    ) -> YouTubeAuthenticationRequiredError:
+        detail = str(error).strip()
+        if self.cookies_from_browser is None:
+            message = (
+                "YouTube requires sign-in. Sign in to your account in a browser, "
+                "then run `youtube auth <browser>` and retry. Browser cookies are "
+                "used only after you explicitly enable them for this app session."
+            )
+        else:
+            message = (
+                f"YouTube still requires sign-in using {self.cookies_from_browser}. "
+                "Check that browser is signed in, then retry."
+            )
+        if detail:
+            message = f"{message} yt-dlp reported: {detail}"
+        return YouTubeAuthenticationRequiredError(message)
 
     def _search_via_ytdlp(self, query: str, limit: int = 10) -> dict:
         """Fallback YouTube search using yt-dlp ``ytsearch``."""
@@ -177,6 +247,7 @@ class YouTubeDownloader:
     ) -> tuple[str, dict | None]:
         """Download ``link`` as MP3 with multi-client retry strategies."""
         last_error: Exception | None = None
+        authentication_error: Exception | None = None
         for clients in self._CLIENT_STRATEGIES:
             ydl_opts = {
                 **self._base_ydl_opts(player_clients=clients),
@@ -190,23 +261,35 @@ class YouTubeDownloader:
                     }
                 ],
             }
-            try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    extracted = ydl.extract_info(link, download=True)
-                    effective_info = (
-                        extracted if isinstance(extracted, dict) else None
-                    )
-                    file_path = self._resolve_downloaded_path(
-                        ydl, effective_info, fallback_mp3_path
-                    )
-                return file_path, effective_info
-            except DownloadError as exc:
-                last_error = exc
-                continue
+            for attempt in range(self._MAX_TRANSIENT_RETRIES + 1):
+                try:
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        extracted = ydl.extract_info(link, download=True)
+                        effective_info = (
+                            extracted if isinstance(extracted, dict) else None
+                        )
+                        file_path = self._resolve_downloaded_path(
+                            ydl, effective_info, fallback_mp3_path
+                        )
+                    return file_path, effective_info
+                except DownloadError as exc:
+                    last_error = exc
+                    if self._is_authentication_error(exc):
+                        authentication_error = exc
+                        break
+                    if (
+                        not self._is_retryable_download_error(exc)
+                        or attempt >= self._MAX_TRANSIENT_RETRIES
+                    ):
+                        break
+                    time.sleep(0.5 * (2**attempt))
 
+        if authentication_error is not None:
+            raise self._authentication_error(
+                authentication_error
+            ) from authentication_error
         raise RuntimeError(
-            f"All YouTube download strategies failed ({last_error}). "
-            "Try updating yt-dlp in your active venv (`pip install -U yt-dlp`)."
+            f"All YouTube download strategies failed ({last_error})."
         ) from last_error
 
     def download_audio_and_register(
@@ -263,6 +346,7 @@ class YouTubeDownloader:
         """Inspect a YouTube link, confirm with the user, and download if accepted."""
         video_details: dict | None = None
         last_error: Exception | None = None
+        authentication_error: Exception | None = None
         for clients in self._CLIENT_STRATEGIES:
             try:
                 with yt_dlp.YoutubeDL(
@@ -272,12 +356,17 @@ class YouTubeDownloader:
                 break
             except DownloadError as exc:
                 last_error = exc
+                if self._is_authentication_error(exc):
+                    authentication_error = exc
                 continue
 
         if not video_details:
+            if authentication_error is not None:
+                raise self._authentication_error(
+                    authentication_error
+                ) from authentication_error
             raise RuntimeError(
-                f"Failed to fetch video details ({last_error}). "
-                "Try updating yt-dlp in your active venv (`pip install -U yt-dlp`)."
+                f"Failed to fetch video details ({last_error})."
             ) from last_error
 
         title = video_details["title"]

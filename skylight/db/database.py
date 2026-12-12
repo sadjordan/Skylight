@@ -94,7 +94,8 @@ class Database:
                     deleted INTEGER DEFAULT 0,
                     smart_queue_enabled INTEGER DEFAULT 0,
                     playlist_type TEXT DEFAULT 'playlist',
-                    artist_name TEXT
+                    artist_name TEXT,
+                    album_download_error INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -147,6 +148,7 @@ class Database:
                     ("smart_queue_enabled", "INTEGER DEFAULT 0"),
                     ("playlist_type", "TEXT DEFAULT 'playlist'"),
                     ("artist_name", "TEXT"),
+                    ("album_download_error", "INTEGER NOT NULL DEFAULT 0"),
                 ],
             )
             if "smart_queue_enabled" in added_pl_cols:

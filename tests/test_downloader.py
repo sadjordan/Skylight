@@ -15,7 +15,11 @@ from yt_dlp.utils import DownloadError
 from skylight.commands import CommandContext, build_default_registry
 from skylight.config import AppConfig, PlayerState
 from skylight.db import Database, PlaylistRepository, SongRepository
-from skylight.services.downloader import YouTubeDownloader, build_js_runtimes
+from skylight.services.downloader import (
+    YouTubeAuthenticationRequiredError,
+    YouTubeDownloader,
+    build_js_runtimes,
+)
 
 
 class DownloaderResilienceTests(unittest.IsolatedAsyncioTestCase):
@@ -77,8 +81,9 @@ class DownloaderResilienceTests(unittest.IsolatedAsyncioTestCase):
         )
 
     @patch("skylight.services.downloader.yt_dlp.YoutubeDL")
-    def test_download_retries_fallback_client_on_download_error(
-        self, mock_ydl_cls: MagicMock
+    @patch("skylight.services.downloader.time.sleep")
+    def test_download_retries_transient_error_before_fallback(
+        self, _mock_sleep: MagicMock, mock_ydl_cls: MagicMock
     ) -> None:
         first_ydl = MagicMock()
         first_ydl.extract_info.side_effect = DownloadError(
@@ -111,6 +116,115 @@ class DownloaderResilienceTests(unittest.IsolatedAsyncioTestCase):
         assert rec is not None
         self.assertEqual(rec.artist_name, "Olivia Rodrigo")
         self.assertEqual(rec.song_name, "purple")
+
+    @patch("skylight.services.downloader.time.sleep")
+    @patch("skylight.services.downloader.yt_dlp.YoutubeDL")
+    def test_transient_download_retries_are_bounded(
+        self, mock_ydl_cls: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        ydl_instance = MagicMock()
+        ydl_instance.extract_info.side_effect = DownloadError(
+            "The page needs to be reloaded."
+        )
+        mock_ydl_cls.return_value.__enter__.return_value = ydl_instance
+        self.downloader._CLIENT_STRATEGIES = (None,)
+
+        with self.assertRaisesRegex(RuntimeError, "All YouTube download"):
+            self.downloader.download_album_track(
+                "https://www.youtube.com/watch?v=nXIXeFgBAa8",
+                "Olivia Rodrigo",
+                "purple",
+            )
+
+        self.assertEqual(ydl_instance.extract_info.call_count, 3)
+        self.assertEqual(mock_sleep.call_count, 2)
+
+    @patch("skylight.services.downloader.yt_dlp.YoutubeDL")
+    def test_authentication_error_explains_browser_cookie_command(
+        self, mock_ydl_cls: MagicMock
+    ) -> None:
+        ydl_instance = MagicMock()
+        ydl_instance.extract_info.side_effect = DownloadError(
+            "Sign in to confirm you’re not a bot."
+        )
+        mock_ydl_cls.return_value.__enter__.return_value = ydl_instance
+
+        with self.assertRaises(YouTubeAuthenticationRequiredError) as raised:
+            self.downloader.download_album_track(
+                "https://www.youtube.com/watch?v=nXIXeFgBAa8",
+                "Olivia Rodrigo",
+                "purple",
+            )
+
+        self.assertIn("youtube auth <browser>", str(raised.exception))
+        self.assertEqual(mock_ydl_cls.call_count, 3)
+
+    @patch("skylight.services.downloader.yt_dlp.YoutubeDL")
+    def test_fallback_clients_continue_after_an_authentication_error(
+        self, mock_ydl_cls: MagicMock
+    ) -> None:
+        first_ydl = MagicMock()
+        first_ydl.extract_info.side_effect = DownloadError(
+            "Sign in to confirm you’re not a bot."
+        )
+        second_ydl = MagicMock()
+        second_ydl.extract_info.return_value = {"title": "purple"}
+        second_ydl.prepare_filename.return_value = (
+            f"{self.music_dir}/purple.webm"
+        )
+        mock_ydl_cls.return_value.__enter__.side_effect = [
+            first_ydl,
+            second_ydl,
+        ]
+
+        self.downloader.download_album_track(
+            "https://www.youtube.com/watch?v=nXIXeFgBAa8",
+            "Olivia Rodrigo",
+            "purple",
+        )
+
+        self.assertEqual(mock_ydl_cls.call_count, 2)
+
+    @patch("skylight.services.downloader.yt_dlp.YoutubeDL")
+    def test_configured_browser_cookies_are_passed_to_ytdlp(
+        self, mock_ydl_cls: MagicMock
+    ) -> None:
+        self.downloader.set_browser_cookies("firefox")
+        ydl_instance = MagicMock()
+        ydl_instance.extract_info.return_value = {"title": "purple"}
+        ydl_instance.prepare_filename.return_value = (
+            f"{self.music_dir}/purple.webm"
+        )
+        mock_ydl_cls.return_value.__enter__.return_value = ydl_instance
+
+        self.downloader.download_album_track(
+            "https://www.youtube.com/watch?v=nXIXeFgBAa8",
+            "Olivia Rodrigo",
+            "purple",
+        )
+
+        options = mock_ydl_cls.call_args.args[0]
+        self.assertEqual(options["cookiesfrombrowser"], ("firefox",))
+
+    async def test_youtube_auth_command_configures_session_browser(
+        self,
+    ) -> None:
+        registry = build_default_registry()
+        ctx = CommandContext(
+            config=self.config,
+            state=PlayerState(),
+            db=self.db,
+            song_repo=self.song_repo,
+            playlist_repo=self.playlist_repo,
+            player=MagicMock(),
+            downloader=self.downloader,
+            lyrics_service=MagicMock(),
+            registry=registry,
+        )
+
+        await registry.dispatch("youtube auth firefox", ctx)
+
+        self.assertEqual(self.downloader.cookies_from_browser, "firefox")
 
     async def test_cmd_query_catches_download_error_without_crashing(self) -> None:
         registry = build_default_registry()

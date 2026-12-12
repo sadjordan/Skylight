@@ -95,6 +95,44 @@ def register_media_commands(registry: CommandRegistry) -> None:
             print(f"Error downloading: {exc}")
 
     @registry.command(
+        name="youtube auth",
+        usage="youtube auth <browser|off>",
+        description=(
+            "Use or disable cookies from a browser where you are signed in; "
+            "the setting lasts for this app session."
+        ),
+        examples=("youtube auth chrome", "youtube auth off"),
+        category="Downloads & Lyrics",
+        accepts_args=True,
+    )
+    def cmd_youtube_auth(ctx: CommandContext, args: str) -> None:
+        browser = args.strip().lower()
+        if not browser:
+            current = ctx.downloader.cookies_from_browser or "disabled"
+            print(f"YouTube browser cookies: {current}")
+            print(
+                "Usage: youtube auth <browser|off>. Supported browsers: "
+                + ", ".join(ctx.downloader.COOKIE_BROWSER_SOURCES)
+            )
+            return
+        if browser == "off":
+            ctx.downloader.set_browser_cookies(None)
+            print("YouTube browser cookies disabled for this app session.")
+            return
+        try:
+            ctx.downloader.set_browser_cookies(browser)
+        except ValueError:
+            print(
+                f"Unsupported browser '{browser}'. Supported browsers: "
+                + ", ".join(ctx.downloader.COOKIE_BROWSER_SOURCES)
+            )
+            return
+        print(
+            f"Enabled {browser} cookies for this app session. Ensure you are "
+            "already signed in to YouTube in that browser."
+        )
+
+    @registry.command(
         name="lyrics",
         usage="lyrics",
         description="Display stored lyrics for the current song.",

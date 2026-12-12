@@ -8,6 +8,7 @@ Current features:
 - Added a search function for queries for playlists or songs so they do not have to be exact
 - Playlists
 - Song Downloader
+- Album search, ordered downloads, and retrying incomplete albums
 
 ———————————————————————————————————————————————————————————————————————————————————————————
 Future features:
@@ -43,7 +44,7 @@ Future features:
 - Quality of Life and other improvements:
     - Delete songs
     - Ability to speed up/ slow down songs
-    - Download albums/playlists
+    - Download playlists
     - Auto-select current playlist
     - Improved search 
     - Have the audit log also capture the output
