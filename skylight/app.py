@@ -10,6 +10,7 @@ from skylight.audio.player import MusicPlayer
 from skylight.commands import CommandContext, CommandRegistry, build_default_registry
 from skylight.config import AppConfig, PlayerState, load_smart_queue_config
 from skylight.db import Database, LogRepository, PlaylistRepository, SongRepository
+from skylight.services.album_service import AlbumService
 from skylight.services.downloader import YouTubeDownloader
 from skylight.services.duplicates import DuplicateDetector
 from skylight.services.lyrics import LyricsService
@@ -49,6 +50,7 @@ class SkylightApp:
             smart_queue_engine=self.smart_queue_engine,
         )
         self.duplicate_detector = DuplicateDetector(self.song_repo)
+        self.album_service = AlbumService()
         self.downloader = YouTubeDownloader(
             config=self.config,
             song_repo=self.song_repo,
@@ -80,6 +82,7 @@ class SkylightApp:
             log_repo=self.log_repo,
             lyrics_worker=self.lyrics_worker,
             duplicate_detector=self.duplicate_detector,
+            album_service=self.album_service,
         )
 
     async def user_controls(self) -> None:

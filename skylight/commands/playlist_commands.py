@@ -172,9 +172,13 @@ def register_playlist_commands(registry: CommandRegistry) -> None:
             return
         match = ctx.playlist_repo.playlist_search(args)
         if match:
-            if match != ctx.state.playlist:
+            if (
+                match != ctx.state.playlist
+                or ctx.state.playlist_type != "playlist"
+            ):
                 ctx.player.record_playlist_switch_skip()
                 ctx.state.playlist = match
+                ctx.state.playlist_type = "playlist"
                 ctx.player.request_reload()
                 ctx.should_break_input_loop = True
             else:

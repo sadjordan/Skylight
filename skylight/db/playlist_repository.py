@@ -11,7 +11,7 @@ from skylight.services.search import search_query
 
 @dataclass(frozen=True)
 class PlaylistInfo:
-    """Metadata summary for a playlist row."""
+    """Metadata summary for a playlist or album row."""
 
     playlist_id: int
     playlist_name: str
@@ -22,6 +22,8 @@ class PlaylistInfo:
     last_accessed: str | None
     song_count: int
     smart_queue_enabled: bool = False
+    playlist_type: str = "playlist"
+    artist_name: str | None = None
 
 
 def parse_song_ids(raw: str | None) -> list[str]:
@@ -47,9 +49,14 @@ class PlaylistRepository:
         self.selected_playlist: str = "None"
 
     def create_playlists(
-        self, playlist_name: str, *, smart_queue_enabled: bool = False
+        self,
+        playlist_name: str,
+        *,
+        smart_queue_enabled: bool = False,
+        playlist_type: str = "playlist",
+        artist_name: str | None = None,
     ) -> None:
-        """Create a new playlist row with initialized counters."""
+        """Create a new playlist (or album) row with initialized counters."""
         created_time = utc_now_str()
         with self.db.connect() as conn:
             cursor = conn.cursor()
@@ -60,9 +67,11 @@ class PlaylistRepository:
                     playlist_created_on,
                     playlist_switched_to,
                     playlist_songs_listened,
-                    smart_queue_enabled
+                    smart_queue_enabled,
+                    playlist_type,
+                    artist_name
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     playlist_name,
@@ -70,9 +79,12 @@ class PlaylistRepository:
                     0,
                     0,
                     1 if smart_queue_enabled else 0,
+                    playlist_type,
+                    artist_name,
                 ),
             )
-            print(f"Playlist {playlist_name} successfully created!")
+            label = "Album" if playlist_type == "album" else "Playlist"
+            print(f"{label} {playlist_name} successfully created!")
             conn.commit()
 
     def selection_check(self) -> bool:
@@ -80,21 +92,121 @@ class PlaylistRepository:
         return self.selected_playlist == "None"
 
     def playlist_list(self) -> list[str]:
-        """Return names of all non-deleted playlists."""
+        """Return names of all non-deleted user playlists (excluding albums)."""
         with self.db.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
                 SELECT playlist_name FROM playlist
                 WHERE deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = 'playlist'
                 """
             )
             return [row[0] for row in cursor.fetchall()]
 
     def playlist_search(self, playlist_query: str) -> str | None:
-        """Fuzzy-search active playlists by name."""
+        """Fuzzy-search active user playlists by name."""
         playlists = self.playlist_list()
         return search_query(playlist_query, playlists)
+
+    def album_list(self) -> list[tuple[str, str | None]]:
+        """Return ``(album_name, artist_name)`` pairs for all non-deleted albums."""
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT playlist_name, artist_name FROM playlist
+                WHERE deleted = 0 AND playlist_type = 'album'
+                ORDER BY playlist_id ASC
+                """
+            )
+            return [(row[0], row[1]) for row in cursor.fetchall()]
+
+    def album_search(self, album_query: str) -> str | None:
+        """Fuzzy-search active albums by name (or ``artist - album``)."""
+        albums = self.album_list()
+        if not albums:
+            return None
+        album_names = [name for name, _artist in albums]
+        match = search_query(album_query, album_names)
+        if match:
+            return match
+
+        labeled: dict[str, str] = {}
+        for name, artist in albums:
+            if artist:
+                labeled[f"{artist} - {name}"] = name
+        if labeled:
+            matched_label = search_query(album_query, list(labeled.keys()))
+            if matched_label:
+                return labeled[matched_label]
+        return None
+
+    def create_album(
+        self,
+        album_name: str,
+        artist_name: str | None,
+        song_ids: list[str],
+        description: str | None = None,
+    ) -> None:
+        """Save an ordered album into ``playlist`` with ``playlist_type='album'``."""
+        created_time = utc_now_str()
+        pk_string = serialize_song_ids(song_ids)
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT playlist_id FROM playlist
+                WHERE playlist_name = ? AND playlist_type = 'album' AND deleted = 0
+                """,
+                (album_name,),
+            )
+            existing = cursor.fetchone()
+            if existing is not None:
+                cursor.execute(
+                    """
+                    UPDATE playlist
+                    SET playlist_song = ?,
+                        artist_name = COALESCE(?, artist_name),
+                        playlist_description = COALESCE(?, playlist_description),
+                        smart_queue_enabled = 0
+                    WHERE playlist_id = ?
+                    """,
+                    (pk_string, artist_name, description, existing[0]),
+                )
+                print(f"Album {album_name} updated with {len(song_ids)} track(s)!")
+            else:
+                cursor.execute(
+                    """
+                    INSERT INTO playlist (
+                        playlist_name,
+                        playlist_song,
+                        playlist_description,
+                        playlist_created_on,
+                        playlist_switched_to,
+                        playlist_songs_listened,
+                        smart_queue_enabled,
+                        playlist_type,
+                        artist_name
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'album', ?)
+                    """,
+                    (
+                        album_name,
+                        pk_string,
+                        description,
+                        created_time,
+                        0,
+                        0,
+                        0,
+                        artist_name,
+                    ),
+                )
+                print(
+                    f"Album {album_name} successfully created with "
+                    f"{len(song_ids)} track(s)!"
+                )
+            conn.commit()
 
     def universal_playlist(self) -> None:
         """Ensure the universal default playlist exists and includes all songs."""
@@ -162,6 +274,7 @@ class PlaylistRepository:
                 """
                 SELECT playlist_song FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = 'playlist'
                 """,
                 (self.selected_playlist,),
             )
@@ -183,6 +296,7 @@ class PlaylistRepository:
                 UPDATE playlist
                 SET playlist_song = ?
                 WHERE playlist_name = ?
+                  AND COALESCE(playlist_type, 'playlist') = 'playlist'
                 """,
                 (serialize_song_ids(ids), self.selected_playlist),
             )
@@ -214,6 +328,7 @@ class PlaylistRepository:
                 """
                 SELECT playlist_song FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = 'playlist'
                 """,
                 (self.selected_playlist,),
             )
@@ -233,6 +348,7 @@ class PlaylistRepository:
                 UPDATE playlist
                 SET playlist_song = ?
                 WHERE playlist_name = ?
+                  AND COALESCE(playlist_type, 'playlist') = 'playlist'
                 """,
                 (serialize_song_ids(updated_ids), self.selected_playlist),
             )
@@ -250,6 +366,7 @@ class PlaylistRepository:
                 UPDATE playlist
                 SET playlist_description = ?
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = 'playlist'
                 """,
                 (description, playlist_name),
             )
@@ -324,6 +441,7 @@ class PlaylistRepository:
                 """
                 SELECT playlist_description FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = 'playlist'
                 """,
                 (self.selected_playlist,),
             )
@@ -351,6 +469,7 @@ class PlaylistRepository:
                 UPDATE playlist
                 SET deleted = 1
                 WHERE playlist_name = ?
+                  AND COALESCE(playlist_type, 'playlist') = 'playlist'
                 """,
                 (self.selected_playlist,),
             )
@@ -359,7 +478,9 @@ class PlaylistRepository:
         self.selected_playlist = "None"
         print("Playlist deleted")
 
-    def get_playlist_song_paths(self, playlist_name: str) -> list[str]:
+    def get_playlist_song_paths(
+        self, playlist_name: str, *, playlist_type: str = "playlist"
+    ) -> list[str]:
         """Return ordered ``file_directory`` paths for all songs in ``playlist_name``."""
         with self.db.connect() as conn:
             cursor = conn.cursor()
@@ -367,8 +488,9 @@ class PlaylistRepository:
                 """
                 SELECT playlist_song FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = ?
                 """,
-                (playlist_name,),
+                (playlist_name, playlist_type),
             )
             row = cursor.fetchone()
             if row is None:
@@ -394,7 +516,11 @@ class PlaylistRepository:
             return [r[0] for r in cursor.fetchall()]
 
     def record_playlist_switch(
-        self, playlist_name: str, timestamp: str | None = None
+        self,
+        playlist_name: str,
+        timestamp: str | None = None,
+        *,
+        playlist_type: str = "playlist",
     ) -> None:
         """Increment ``playlist_switched_to`` and update ``playlist_last_accessed``."""
         stamped_at = timestamp or utc_now_str()
@@ -406,12 +532,15 @@ class PlaylistRepository:
                 SET playlist_switched_to = COALESCE(playlist_switched_to, 0) + 1,
                     playlist_last_accessed = ?
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = ?
                 """,
-                (stamped_at, playlist_name),
+                (stamped_at, playlist_name, playlist_type),
             )
             conn.commit()
 
-    def increment_playlist_songs_listened(self, playlist_name: str) -> None:
+    def increment_playlist_songs_listened(
+        self, playlist_name: str, *, playlist_type: str = "playlist"
+    ) -> None:
         """Increment ``playlist_songs_listened`` when a song completes."""
         with self.db.connect() as conn:
             cursor = conn.cursor()
@@ -420,13 +549,18 @@ class PlaylistRepository:
                 UPDATE playlist
                 SET playlist_songs_listened = COALESCE(playlist_songs_listened, 0) + 1
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = ?
                 """,
-                (playlist_name,),
+                (playlist_name, playlist_type),
             )
             conn.commit()
 
-    def is_smart_queue_enabled(self, playlist_name: str) -> bool:
+    def is_smart_queue_enabled(
+        self, playlist_name: str, *, playlist_type: str = "playlist"
+    ) -> bool:
         """Return ``True`` if smart dynamic queuing is enabled for ``playlist_name``."""
+        if playlist_type == "album":
+            return False
         with self.db.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -434,14 +568,19 @@ class PlaylistRepository:
                 SELECT COALESCE(smart_queue_enabled, 0)
                 FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = ?
                 """,
-                (playlist_name,),
+                (playlist_name, playlist_type),
             )
             row = cursor.fetchone()
         return bool(row and row[0])
 
     def set_smart_queue_enabled(
-        self, playlist_name: str, enabled: bool
+        self,
+        playlist_name: str,
+        enabled: bool,
+        *,
+        playlist_type: str = "playlist",
     ) -> bool:
         """Enable or disable smart dynamic queuing for ``playlist_name``."""
         with self.db.connect() as conn:
@@ -451,15 +590,18 @@ class PlaylistRepository:
                 UPDATE playlist
                 SET smart_queue_enabled = ?
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = ?
                 """,
-                (1 if enabled else 0, playlist_name),
+                (1 if enabled else 0, playlist_name, playlist_type),
             )
             updated = cursor.rowcount
             conn.commit()
         return updated > 0
 
-    def get_playlist_info(self, playlist_name: str) -> PlaylistInfo | None:
-        """Return metadata summary for ``playlist_name``."""
+    def get_playlist_info(
+        self, playlist_name: str, *, playlist_type: str = "playlist"
+    ) -> PlaylistInfo | None:
+        """Return metadata summary for ``playlist_name`` (or album)."""
         with self.db.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -467,11 +609,13 @@ class PlaylistRepository:
                 SELECT playlist_id, playlist_name, playlist_description,
                        playlist_created_on, playlist_switched_to,
                        playlist_songs_listened, playlist_last_accessed,
-                       playlist_song, COALESCE(smart_queue_enabled, 0)
+                       playlist_song, COALESCE(smart_queue_enabled, 0),
+                       COALESCE(playlist_type, 'playlist'), artist_name
                 FROM playlist
                 WHERE playlist_name = ? AND deleted = 0
+                  AND COALESCE(playlist_type, 'playlist') = ?
                 """,
-                (playlist_name,),
+                (playlist_name, playlist_type),
             )
             row = cursor.fetchone()
         if row is None:
@@ -486,4 +630,6 @@ class PlaylistRepository:
             last_accessed=row[6],
             song_count=len(parse_song_ids(row[7])),
             smart_queue_enabled=bool(row[8]),
+            playlist_type=row[9],
+            artist_name=row[10],
         )

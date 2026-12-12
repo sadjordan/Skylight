@@ -268,6 +268,7 @@ class PlayerState:
 
     debug: bool = False
     playlist: str = "default"
+    playlist_type: str = "playlist"
     reload: bool = False
     paused: bool = False
     num_songs: int = 0

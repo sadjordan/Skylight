@@ -34,6 +34,7 @@ class CommandContext:
     log_repo: LogRepository | None = None
     lyrics_worker: object | None = None
     duplicate_detector: object | None = None
+    album_service: object | None = None
     should_break_input_loop: bool = False
     should_quit: bool = False
 

@@ -92,7 +92,9 @@ class Database:
                     playlist_songs_listened INTEGER NOT NULL,
                     playlist_last_accessed TEXT,
                     deleted INTEGER DEFAULT 0,
-                    smart_queue_enabled INTEGER DEFAULT 0
+                    smart_queue_enabled INTEGER DEFAULT 0,
+                    playlist_type TEXT DEFAULT 'playlist',
+                    artist_name TEXT
                 )
                 """
             )
@@ -141,7 +143,11 @@ class Database:
             added_pl_cols = self._ensure_columns(
                 cursor,
                 "playlist",
-                [("smart_queue_enabled", "INTEGER DEFAULT 0")],
+                [
+                    ("smart_queue_enabled", "INTEGER DEFAULT 0"),
+                    ("playlist_type", "TEXT DEFAULT 'playlist'"),
+                    ("artist_name", "TEXT"),
+                ],
             )
             if "smart_queue_enabled" in added_pl_cols:
                 cursor.execute(

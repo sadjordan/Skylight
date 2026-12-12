@@ -163,8 +163,8 @@ class SongRepository:
         download_link: str,
         artist_name: str | None = None,
         song_name: str | None = None,
-    ) -> None:
-        """Insert a downloaded song record and append it to the default playlist."""
+    ) -> str:
+        """Insert a downloaded song record, append to default, and return ``song_id``."""
         with self.db.connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -176,9 +176,36 @@ class SongRepository:
                 """,
                 (file_path, download_link, artist_name, song_name),
             )
+            song_id = str(cursor.lastrowid)
             conn.commit()
 
         self.add_song_to_default_playlist(file_path)
+        return song_id
+
+    def find_existing_song_by_artist_title(
+        self, artist_name: str, song_name: str
+    ) -> SongRecord | None:
+        """Return an existing ``SongRecord`` matching normalized artist and title."""
+        norm_artist = artist_name.strip().lower()
+        norm_title = song_name.strip().lower()
+        if not norm_artist or not norm_title:
+            return None
+        with self.db.connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""
+                SELECT {_SONG_SELECT_COLS}
+                FROM allsongs
+                WHERE LOWER(TRIM(COALESCE(artist_name, ''))) = ?
+                  AND LOWER(TRIM(COALESCE(song_name, ''))) = ?
+                LIMIT 1
+                """,
+                (norm_artist, norm_title),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return SongRecord(*row)
 
     def update_artist_and_song(
         self, file_directory: str, artist_name: str, song_name: str

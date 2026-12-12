@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import Any
 
 import yt_dlp
 from yt_dlp.utils import DownloadError
@@ -12,6 +13,7 @@ from youtubesearchpython import VideosSearch
 from skylight.cli_helpers import prompt_yes_no
 from skylight.config import AppConfig
 from skylight.db.song_repository import SongRepository
+from skylight.services.album_service import sanitize_filename_component
 from skylight.services.duplicates import DuplicateDetector
 
 
@@ -86,7 +88,7 @@ class YouTubeDownloader:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
         entries = (info or {}).get("entries") or []
-        normalized: list[dict[str, str]] = []
+        normalized: list[dict[str, Any]] = []
         for entry in entries:
             if not entry:
                 continue
@@ -97,6 +99,30 @@ class YouTubeDownloader:
                 {
                     "title": str(entry.get("title") or "Unknown Title"),
                     "link": str(vid_url),
+                    "channel": str(
+                        entry.get("channel") or entry.get("uploader") or ""
+                    ),
+                    "duration": entry.get("duration"),
+                }
+            )
+        return {"result": normalized}
+
+    @staticmethod
+    def _normalize_videos_search_result(raw: dict) -> dict:
+        normalized: list[dict[str, Any]] = []
+        for item in raw.get("result") or []:
+            channel_info = item.get("channel")
+            if isinstance(channel_info, dict):
+                channel_name = str(channel_info.get("name") or "")
+            else:
+                channel_name = str(channel_info or "")
+            normalized.append(
+                {
+                    **item,
+                    "title": str(item.get("title") or "Unknown Title"),
+                    "link": str(item.get("link") or ""),
+                    "channel": channel_name,
+                    "duration": item.get("duration"),
                 }
             )
         return {"result": normalized}
@@ -107,7 +133,7 @@ class YouTubeDownloader:
             yt_search = VideosSearch(query, limit=limit)
             result = yt_search.result()
             if result and result.get("result"):
-                return result
+                return self._normalize_videos_search_result(result)
         except Exception:
             pass
         return self._search_via_ytdlp(query, limit=limit)
@@ -131,35 +157,31 @@ class YouTubeDownloader:
         return prompt_yes_no("Download anyway? (yes/no)\n")
 
     def _resolve_downloaded_path(
-        self, ydl: yt_dlp.YoutubeDL, info: dict | None, fallback_title: str
+        self, ydl: yt_dlp.YoutubeDL, info: dict | None, fallback_path: str
     ) -> str:
         """Resolve the actual ``.mp3`` file path written by ``yt-dlp``."""
         if info:
             try:
                 prepared = ydl.prepare_filename(info)
                 if isinstance(prepared, str) and prepared:
-                    mp3_path = str(Path(prepared).with_suffix(".mp3"))
-                    if Path(mp3_path).exists():
-                        return mp3_path
-                    return mp3_path
+                    return str(Path(prepared).with_suffix(".mp3"))
             except Exception:
                 pass
-        return f"{self.config.default_directory}/{fallback_title}.mp3"
+        return fallback_path
 
-    def download_audio_and_register(
-        self, link: str, title: str, info: dict | None = None
-    ) -> bool:
-        """Download ``link`` as MP3 into ``music/`` and register it in SQLite."""
-        if not self._confirm_if_duplicate(link, title):
-            print("Operation cancelled")
-            return False
-
+    def _run_ytdlp_download(
+        self,
+        link: str,
+        outtmpl: str,
+        fallback_mp3_path: str,
+    ) -> tuple[str, dict | None]:
+        """Download ``link`` as MP3 with multi-client retry strategies."""
         last_error: Exception | None = None
         for clients in self._CLIENT_STRATEGIES:
             ydl_opts = {
                 **self._base_ydl_opts(player_clients=clients),
                 "format": "bestaudio/best",
-                "outtmpl": f"{self.config.default_directory}/%(title)s.%(ext)s",
+                "outtmpl": outtmpl,
                 "postprocessors": [
                     {
                         "key": "FFmpegExtractAudio",
@@ -171,23 +193,13 @@ class YouTubeDownloader:
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     extracted = ydl.extract_info(link, download=True)
-                    print("\nDownload complete!")
                     effective_info = (
-                        extracted if isinstance(extracted, dict) else info
+                        extracted if isinstance(extracted, dict) else None
                     )
                     file_path = self._resolve_downloaded_path(
-                        ydl, effective_info, title
+                        ydl, effective_info, fallback_mp3_path
                     )
-                    artist_name, song_name = _extract_artist_title_from_info(
-                        title, info=effective_info
-                    )
-                    self.song_repo.add_downloaded_song(
-                        file_path,
-                        link,
-                        artist_name=artist_name,
-                        song_name=song_name,
-                    )
-                return True
+                return file_path, effective_info
             except DownloadError as exc:
                 last_error = exc
                 continue
@@ -196,6 +208,56 @@ class YouTubeDownloader:
             f"All YouTube download strategies failed ({last_error}). "
             "Try updating yt-dlp in your active venv (`pip install -U yt-dlp`)."
         ) from last_error
+
+    def download_audio_and_register(
+        self, link: str, title: str, info: dict | None = None
+    ) -> bool:
+        """Download ``link`` as MP3 into ``music/`` and register it in SQLite."""
+        if not self._confirm_if_duplicate(link, title):
+            print("Operation cancelled")
+            return False
+
+        outtmpl = f"{self.config.default_directory}/%(title)s.%(ext)s"
+        fallback_path = f"{self.config.default_directory}/{title}.mp3"
+        file_path, extracted_info = self._run_ytdlp_download(
+            link, outtmpl, fallback_path
+        )
+        print("\nDownload complete!")
+
+        effective_info = extracted_info if extracted_info is not None else info
+        artist_name, song_name = _extract_artist_title_from_info(
+            title, info=effective_info
+        )
+        self.song_repo.add_downloaded_song(
+            file_path,
+            link,
+            artist_name=artist_name,
+            song_name=song_name,
+        )
+        return True
+
+    def download_album_track(
+        self, link: str, artist_name: str, song_name: str
+    ) -> str:
+        """Download an album track with canonical ``Artist - Song.mp3`` naming."""
+        safe_artist = sanitize_filename_component(artist_name)
+        safe_song = sanitize_filename_component(song_name)
+        stem = (
+            f"{safe_artist} - {safe_song}"
+            if safe_artist
+            else safe_song or "Track"
+        )
+        outtmpl = f"{self.config.default_directory}/{stem}.%(ext)s"
+        canonical_mp3 = f"{self.config.default_directory}/{stem}.mp3"
+        file_path, _info = self._run_ytdlp_download(
+            link, outtmpl, canonical_mp3
+        )
+        return self.song_repo.add_downloaded_song(
+            file_path,
+            link,
+            artist_name=artist_name,
+            song_name=song_name,
+        )
 
     def download_song_from_link(self, link: str) -> None:
         """Inspect a YouTube link, confirm with the user, and download if accepted."""

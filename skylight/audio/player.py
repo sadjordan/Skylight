@@ -131,11 +131,13 @@ class MusicPlayer:
         print()
 
     def load_playlist_queue(self) -> None:
-        """Sync ``music/``, load playlist songs, and initialize smart/static queue."""
+        """Sync ``music/``, load playlist/album songs, and initialize queue."""
         self.song_repo.sync_directory(self.config.default_directory)
-        self.playlist_repo.record_playlist_switch(self.state.playlist)
+        self.playlist_repo.record_playlist_switch(
+            self.state.playlist, playlist_type=self.state.playlist_type
+        )
         file_dirs = self.playlist_repo.get_playlist_song_paths(
-            self.state.playlist
+            self.state.playlist, playlist_type=self.state.playlist_type
         )
 
         self.state.playlist_songs = {}
@@ -146,7 +148,9 @@ class MusicPlayer:
             )
         self.state.playlist_num_songs = len(file_dirs)
         self.state.smart_queue_active = (
-            self.playlist_repo.is_smart_queue_enabled(self.state.playlist)
+            self.playlist_repo.is_smart_queue_enabled(
+                self.state.playlist, playlist_type=self.state.playlist_type
+            )
         )
         self.state.entry_source = "auto"
 
@@ -158,7 +162,12 @@ class MusicPlayer:
             self.state.queue_sources = {}
             self.state.num_songs = self.state.playlist_num_songs
             self.state.count = 0
-            self._print_current_queue("Queue:")
+            header = (
+                f"Album ({self.state.playlist}):"
+                if self.state.playlist_type == "album"
+                else "Queue:"
+            )
+            self._print_current_queue(header)
 
     async def run_loop(self) -> None:
         """Run the main async playback loop until reload is triggered."""
@@ -235,7 +244,7 @@ class MusicPlayer:
             song_path, reset_skip_streak=reset_streak
         )
         self.playlist_repo.increment_playlist_songs_listened(
-            self.state.playlist
+            self.state.playlist, playlist_type=self.state.playlist_type
         )
         if self.log_repo is not None:
             rec = self.song_repo.get_song_record(song_path)
