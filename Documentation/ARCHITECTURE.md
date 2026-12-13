@@ -167,17 +167,19 @@ skylight_mobile/
 │   └── shared/widgets/      # Reusable presentation components
 └── test/
     ├── core/database/       # SQLite schema and persistence tests
-    └── features/library/    # Local import and exact duplicate tests
+    ├── features/library/    # Local import, duplicate, and title-search tests
+    ├── features/playlists/   # Playlist CRUD and membership tests
+    └── features/queue/      # Queue persistence and playback policy tests
 ```
 
 ### Current application foundation
 
 - `main.dart` starts the app inside a Riverpod `ProviderScope`.
 - `app/` owns the navigation shell, application composition, `AppColors`, and light/dark `ThemeData`.
-- The library accepts user-selected audio files, copies them into app-managed storage, reads supported tags off the UI isolate, calculates a streaming SHA-256 fingerprint, and skips byte-identical imports.
-- `player/` wraps `just_audio` with an `audio_service` handler for system controls, background playback, queue playback, and a persistent mini-player. `audio_session` configures music focus/interruption behavior.
-- `queue/` displays the active in-memory playback queue. Persistent queue restoration and queue editing are not implemented.
-- `playlists/` is still an explicit not-yet-implemented screen.
+- The library accepts user-selected audio files, copies them into app-managed storage, reads supported tags off the UI isolate, calculates a streaming SHA-256 fingerprint, and skips byte-identical imports. Title search supports case-insensitive, partial, and typo-tolerant matching.
+- `player/` wraps `just_audio` with an `audio_service` handler for system controls, background playback, queue playback, and a persistent mini-player. Repeat cycles off/all/one; shuffle is toggleable. Previous restarts the current track at or after three seconds, otherwise it selects the previous queue item. Playback stops at the end unless repeat-all is enabled.
+- `queue/` displays the active queue and supports adding from the library, reordering, removing, and selecting queue items. Queue order, current item, playback position, repeat/shuffle modes, and active playlist context are persisted; restored playback remains paused until the user resumes.
+- `playlists/` supports creating, listing, selecting for editing, renaming, describing, adding/removing tracks, playing, and deleting playlists. The selected editing playlist is independent from the active playback playlist.
 - The settings feature persists the selected system/light/dark theme through a repository rather than accessing SQLite from a widget.
 - `statistics/` records playback-start, completion, and skip events for future history views and synchronization.
 - `sqflite` is used for on-device SQLite, `path` builds storage paths, and `flutter_riverpod` provides application state. `material_ui` supplies the standalone Material widgets API and sets the mobile project's minimum Dart SDK to 3.13. `sqflite_common_ffi` is a development dependency for isolated SQLite tests on desktop.
@@ -188,9 +190,9 @@ skylight_mobile/
 The mobile app uses its own `skylight_mobile.db`; it does not open or modify the Python `songs.db`.
 
 - `artists`, `albums`, and `tracks` store normalized catalogue entities with stable sync IDs. Tracks use an app-managed relative storage key and SHA-256 content fingerprint, not a local absolute path, as cross-device matching data.
-- `playlists` and ordered `playlist_tracks` support soft deletion and foreign-key cleanup without deleting audio files.
-- `queue_entries` stores ordered queue membership.
-- `app_settings` stores device-local settings such as theme mode and installation identity.
+- `playlists` and ordered `playlist_tracks` store playlist metadata and memberships; deleting a playlist never deletes its audio files.
+- `queue_entries` stores the persistent ordered playback queue.
+- `app_settings` stores device-local theme and installation identity, queue current index/position and repeat/shuffle modes, plus separate selected-for-editing and active-playback playlist IDs.
 - `listening_events` stores append-only playback events with globally unique event IDs and track metadata snapshots.
 
 Listening event IDs make merging history idempotent. The stable IDs, content hashes, and event snapshots prepare the model for phone/terminal synchronization but do not implement a transport.
@@ -201,4 +203,4 @@ The Python `songs.db` has no cross-device IDs today: `allsongs.song_id` is an in
 
 ### Remaining mobile work
 
-Validate background playback, lock-screen/notification controls, interruptions, and process restoration on Android hardware. Then implement playlist editing and persistence. Port queue scoring only after comparing the Python `SmartQueueEngine` behavior and tests; do not make `yt-dlp` a dependency of core playback.
+Validate background playback, lock-screen/notification controls, interruptions, and process restoration on Android hardware. Lyrics, album browsing, detailed statistics, smart-queue scoring/cooldowns, and provider-based authorized imports remain unimplemented. Port queue scoring only after comparing the Python `SmartQueueEngine` behavior and tests; do not make `yt-dlp` a dependency of core playback.

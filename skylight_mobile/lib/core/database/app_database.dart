@@ -8,6 +8,10 @@ class AppDatabase {
 
   static const schemaVersion = 1;
   static const filename = 'skylight_mobile.db';
+  static const selectedEditingPlaylistSetting =
+      'selected_playlist_for_editing_sync_id';
+  static const activePlaybackPlaylistSetting =
+      'active_playback_playlist_sync_id';
 
   final DatabaseFactory _factory;
   final String _databasePath;

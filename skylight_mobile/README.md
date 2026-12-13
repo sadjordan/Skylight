@@ -12,15 +12,22 @@ kept separate from the existing Python CLI application.
 - Theme preference that survives application restarts.
 - User-selected audio import into app-managed storage, with metadata extraction,
   exact-content duplicate detection, and a library list.
+- Case-insensitive and typo-tolerant title search with play-from-here actions.
 - `just_audio` playback managed by `audio_service`, with a mini-player, queue
-  view, seek controls, audio-session configuration, and background-service
-  declarations.
+  view, seek controls, repeat/shuffle controls, audio-session configuration,
+  and background-service declarations. Previous restarts the current track at
+  three seconds; the queue stops at the end unless repeat-all is enabled.
+- Persistent queue order, current item, saved playback position, repeat/shuffle
+  modes, and active-playlist context. Restored playback stays paused until
+  resumed.
+- Playlist creation, listing, selection for editing, rename/description edits,
+  track add/remove, playlist playback, and deletion. The selected editing
+  playlist stays separate from the active playback playlist.
 - Append-only listening events with stable event IDs and installation IDs.
 
-Playlist editing, persistent queue restoration, smart queue generation, and
-phone/terminal transport are not implemented yet. Android service behavior
-still needs device validation once the Android SDK command-line tools are
-available.
+Smart queue generation, album browsing, lyrics, detailed statistics, and
+provider-based authorized imports are not implemented yet. Android service
+behavior and queue restoration still need device validation.
 
 ## Phone and terminal sync target
 

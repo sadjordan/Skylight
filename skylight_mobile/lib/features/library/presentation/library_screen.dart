@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:skylight_mobile/core/providers/app_providers.dart';
 import 'package:skylight_mobile/features/library/application/local_music_library.dart';
+import 'package:skylight_mobile/features/library/application/track_title_search.dart';
 import 'package:skylight_mobile/features/library/domain/music_track.dart';
 import 'package:skylight_mobile/features/player/application/audio_handler_provider.dart';
 import 'package:skylight_mobile/shared/widgets/feature_not_ready_state.dart';
@@ -21,46 +23,92 @@ class LibraryScreen extends ConsumerStatefulWidget {
 
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   bool _isImporting = false;
+  String _searchQuery = '';
 
   @override
   Widget build(BuildContext context) {
     final tracks = ref.watch(libraryTracksProvider);
+    final selectedPlaylistSyncId = ref
+        .watch(selectedEditingPlaylistIdProvider)
+        .asData
+        ?.value;
 
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-          child: Row(
+          child: Column(
             children: [
-              Expanded(
-                child: Text(
-                  'Music on this device',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Music on this device',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Refresh library',
+                    onPressed: () => ref.invalidate(libraryTracksProvider),
+                    icon: const Icon(Icons.refresh),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _isImporting ? null : _importAudio,
+                    icon: _isImporting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.add),
+                    label: Text(_isImporting ? 'Importing' : 'Import music'),
+                  ),
+                ],
               ),
-              FilledButton.icon(
-                onPressed: _isImporting ? null : _importAudio,
-                icon: _isImporting
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.add),
-                label: Text(_isImporting ? 'Importing' : 'Import music'),
+              const SizedBox(height: 12),
+              TextField(
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Search tracks by title',
+                  border: OutlineInputBorder(),
+                ),
+                textInputAction: TextInputAction.search,
+                onChanged: (value) => setState(() => _searchQuery = value),
               ),
             ],
           ),
         ),
         Expanded(
           child: tracks.when(
-            data: (items) => items.isEmpty
-                ? const FeatureNotReadyState(
-                    icon: Icons.library_music_outlined,
-                    title: 'Your library is empty',
-                    description: 'Import audio files from your device to start listening.',
-                  )
-                : _TrackList(tracks: items, onPlay: _playTrack),
+            data: (items) {
+              if (items.isEmpty) {
+                return const FeatureNotReadyState(
+                  icon: Icons.library_music_outlined,
+                  title: 'Your library is empty',
+                  description:
+                      'Import audio files from your device to start listening.',
+                );
+              }
+              final visibleTracks = TrackTitleSearch.search(
+                items,
+                _searchQuery,
+              );
+              if (visibleTracks.isEmpty) {
+                return const FeatureNotReadyState(
+                  icon: Icons.search_off,
+                  title: 'No matching tracks',
+                  description: 'Try a different title or spelling.',
+                );
+              }
+              return _TrackList(
+                tracks: items,
+                visibleTracks: visibleTracks,
+                selectedPlaylistSyncId: selectedPlaylistSyncId,
+                onPlay: _playTrack,
+                onAddToQueue: _addToQueue,
+                onAddToPlaylist: _addToPlaylist,
+              );
+            },
             loading: () => const Center(child: CircularProgressIndicator()),
             error: (_, _) => Center(
               child: Column(
@@ -146,6 +194,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         'tracks': tracks.map(_trackMessage).toList(growable: false),
         'initialIndex': index,
       });
+      ref.invalidate(activePlaybackPlaylistIdProvider);
     } on PlatformException {
       if (mounted) {
         _showMessage('Playback could not start. Check the audio file.');
@@ -157,6 +206,44 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     } on DatabaseException {
       if (mounted) {
         _showMessage('Playback could not save the listening event.');
+      }
+    }
+  }
+
+  Future<void> _addToQueue(MusicTrack track) async {
+    try {
+      final handler = await ref.read(audioHandlerProvider.future);
+      await handler.customAction('addQueueTrack', {
+        'track': _trackMessage(track),
+      });
+      ref.invalidate(activePlaybackPlaylistIdProvider);
+      if (mounted) {
+        _showMessage('Added "${track.title}" to the queue.');
+      }
+    } on PlatformException {
+      if (mounted) {
+        _showMessage('The playback queue could not be updated.');
+      }
+    } on DatabaseException {
+      if (mounted) {
+        _showMessage('The queue could not be saved.');
+      }
+    }
+  }
+
+  Future<void> _addToPlaylist(MusicTrack track, String playlistSyncId) async {
+    try {
+      await ref
+          .read(playlistRepositoryProvider)
+          .addTrack(playlistSyncId, track.id);
+      ref.invalidate(playlistTracksProvider(playlistSyncId));
+      ref.invalidate(playlistsProvider);
+      if (mounted) {
+        _showMessage('Added "${track.title}" to the selected playlist.');
+      }
+    } on DatabaseException {
+      if (mounted) {
+        _showMessage('The selected playlist could not be updated.');
       }
     }
   }
@@ -207,19 +294,36 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 }
 
 class _TrackList extends StatelessWidget {
-  const _TrackList({required this.tracks, required this.onPlay});
+  const _TrackList({
+    required this.tracks,
+    required this.visibleTracks,
+    required this.selectedPlaylistSyncId,
+    required this.onPlay,
+    required this.onAddToQueue,
+    required this.onAddToPlaylist,
+  });
 
   final List<MusicTrack> tracks;
+  final List<MusicTrack> visibleTracks;
+  final String? selectedPlaylistSyncId;
   final Future<void> Function(List<MusicTrack>, int) onPlay;
+  final Future<void> Function(MusicTrack) onAddToQueue;
+  final Future<void> Function(MusicTrack, String) onAddToPlaylist;
 
   @override
   Widget build(BuildContext context) {
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-      itemCount: tracks.length,
+      itemCount: visibleTracks.length,
       separatorBuilder: (_, _) => const Divider(height: 1, indent: 72),
       itemBuilder: (context, index) {
-        final track = tracks[index];
+        final track = visibleTracks[index];
+        final playableTracks = tracks
+            .where((item) => item.isAvailable)
+            .toList(growable: false);
+        final playableIndex = playableTracks.indexWhere(
+          (item) => item.id == track.id,
+        );
         return ListTile(
           leading: CircleAvatar(
             backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
@@ -237,16 +341,47 @@ class _TrackList extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
           trailing: track.isAvailable
-              ? IconButton(
-                  tooltip: 'Play ${track.title}',
-                  onPressed: () => onPlay(tracks, index),
-                  icon: const Icon(Icons.play_arrow),
+              ? PopupMenuButton<String>(
+                  tooltip: 'Actions for ${track.title}',
+                  onSelected: (action) {
+                    switch (action) {
+                      case 'play':
+                        if (playableIndex >= 0) {
+                          unawaited(onPlay(playableTracks, playableIndex));
+                        }
+                      case 'queue':
+                        unawaited(onAddToQueue(track));
+                      case 'playlist':
+                        final playlistSyncId = selectedPlaylistSyncId;
+                        if (playlistSyncId != null) {
+                          unawaited(onAddToPlaylist(track, playlistSyncId));
+                        }
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    const PopupMenuItem(
+                      value: 'play',
+                      child: Text('Play from here'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'queue',
+                      child: Text('Add to queue'),
+                    ),
+                    if (selectedPlaylistSyncId != null)
+                      const PopupMenuItem(
+                        value: 'playlist',
+                        child: Text('Add to selected playlist'),
+                      ),
+                  ],
+                  child: const Icon(Icons.more_vert),
                 )
               : const Tooltip(
                   message: 'Audio file is missing',
                   child: Icon(Icons.error_outline),
                 ),
-          onTap: track.isAvailable ? () => onPlay(tracks, index) : null,
+          onTap: track.isAvailable
+              ? () => onPlay(playableTracks, playableIndex)
+              : null,
         );
       },
     );

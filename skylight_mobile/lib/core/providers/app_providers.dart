@@ -6,6 +6,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:skylight_mobile/core/database/app_database.dart';
 import 'package:skylight_mobile/features/library/application/local_music_library.dart';
 import 'package:skylight_mobile/features/library/domain/music_track.dart';
+import 'package:skylight_mobile/features/playlists/data/playlist_repository.dart';
+import 'package:skylight_mobile/features/playlists/domain/playlist.dart';
+import 'package:skylight_mobile/features/queue/data/queue_repository.dart';
 import 'package:skylight_mobile/features/settings/data/app_settings_repository.dart';
 import 'package:skylight_mobile/features/statistics/data/listening_history_repository.dart';
 
@@ -40,3 +43,33 @@ final listeningHistoryRepositoryProvider = Provider<ListeningHistoryRepository>(
     return ListeningHistoryRepository(ref.watch(appDatabaseProvider.future));
   },
 );
+
+final playlistRepositoryProvider = Provider<PlaylistRepository>((ref) {
+  return PlaylistRepository(ref.watch(appDatabaseProvider.future));
+});
+
+final playlistsProvider = FutureProvider<List<Playlist>>((ref) {
+  return ref.watch(playlistRepositoryProvider).getPlaylists();
+});
+
+final selectedEditingPlaylistIdProvider = FutureProvider<String?>((ref) {
+  return ref.watch(playlistRepositoryProvider).selectedForEditingSyncId();
+});
+
+final activePlaybackPlaylistIdProvider = FutureProvider<String?>((ref) {
+  return ref.watch(playlistRepositoryProvider).activePlaybackSyncId();
+});
+
+final playlistTracksProvider = FutureProvider.family<List<MusicTrack>, String>((
+  ref,
+  syncId,
+) async {
+  final repository = ref.watch(playlistRepositoryProvider);
+  final ids = await repository.trackIds(syncId);
+  return (await ref.watch(localMusicLibraryProvider.future))
+      .getTracksByIds(ids);
+});
+
+final queueRepositoryProvider = Provider<QueueRepository>((ref) {
+  return QueueRepository(ref.watch(appDatabaseProvider.future));
+});

@@ -34,6 +34,9 @@ class LocalMusicLibrary {
 
   Future<List<MusicTrack>> getTracks() => _tracks.getTracks();
 
+  Future<List<MusicTrack>> getTracksByIds(List<int> ids) =>
+      _tracks.getTracksByIds(ids);
+
   Future<ImportSummary> importFiles(Iterable<File> files) async {
     var imported = 0;
     var duplicates = 0;

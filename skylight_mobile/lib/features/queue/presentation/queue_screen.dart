@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:audio_service/audio_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:skylight_mobile/core/providers/app_providers.dart';
 import 'package:skylight_mobile/features/player/application/audio_handler_provider.dart';
 import 'package:skylight_mobile/shared/widgets/feature_not_ready_state.dart';
+import 'package:sqflite/sqflite.dart';
 
 class QueueScreen extends ConsumerWidget {
   const QueueScreen({super.key});
@@ -33,39 +35,73 @@ class QueueScreen extends ConsumerWidget {
                 initialData: handler.playbackState.value,
                 builder: (context, playbackSnapshot) {
                   final currentIndex = playbackSnapshot.data?.queueIndex;
-                  return ListView.separated(
+                  return ReorderableListView.builder(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     itemCount: queue.length,
-                    separatorBuilder: (_, _) =>
-                        const Divider(height: 1, indent: 72),
                     itemBuilder: (context, index) {
                       final item = queue[index];
                       final isCurrent = index == currentIndex;
-                      return ListTile(
-                        selected: isCurrent,
-                        leading: CircleAvatar(
-                          backgroundColor: isCurrent
-                              ? Theme.of(context).colorScheme.primary
-                              : Theme.of(context)
-                                    .colorScheme
-                                    .secondaryContainer,
-                          foregroundColor: isCurrent
-                              ? Theme.of(context).colorScheme.onPrimary
-                              : Theme.of(context)
-                                    .colorScheme
-                                    .onSecondaryContainer,
-                          child: Text('${index + 1}'),
+                      return Padding(
+                        key: ValueKey('$index:${item.id}'),
+                        padding: EdgeInsets.zero,
+                        child: Column(
+                          children: [
+                            ListTile(
+                              selected: isCurrent,
+                              leading: CircleAvatar(
+                                backgroundColor: isCurrent
+                                    ? Theme.of(context).colorScheme.primary
+                                    : Theme.of(context)
+                                          .colorScheme
+                                          .secondaryContainer,
+                                foregroundColor: isCurrent
+                                    ? Theme.of(context).colorScheme.onPrimary
+                                    : Theme.of(context)
+                                          .colorScheme
+                                          .onSecondaryContainer,
+                                child: Text('${index + 1}'),
+                              ),
+                              title: Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(item.artist ?? 'Unknown artist'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (isCurrent)
+                                    const Icon(
+                                      Icons.graphic_eq,
+                                      semanticLabel: 'Now playing',
+                                    ),
+                                  IconButton(
+                                    tooltip: 'Remove ${item.title} from queue',
+                                    onPressed: () => unawaited(
+                                      _removeItem(context, ref, handler, index),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.remove_circle_outline,
+                                    ),
+                                  ),
+                                  ReorderableDragStartListener(
+                                    index: index,
+                                    child: const Icon(Icons.drag_handle),
+                                  ),
+                                ],
+                              ),
+                              onTap: () =>
+                                  unawaited(handler.skipToQueueItem(index)),
+                            ),
+                            if (index < queue.length - 1)
+                              const Divider(height: 1, indent: 72),
+                          ],
                         ),
-                        title: Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(item.artist ?? 'Unknown artist'),
-                        trailing: isCurrent
-                            ? const Icon(Icons.graphic_eq)
-                            : null,
-                        onTap: () => unawaited(handler.skipToQueueItem(index)),
+                      );
+                    },
+                    onReorderItem: (fromIndex, toIndex) {
+                      unawaited(
+                        _moveItem(context, handler, fromIndex, toIndex),
                       );
                     },
                   );
@@ -78,5 +114,53 @@ class QueueScreen extends ConsumerWidget {
             child: Text('The playback service could not be started.'),
           ),
         );
+  }
+
+  Future<void> _removeItem(
+    BuildContext context,
+    WidgetRef ref,
+    AudioHandler handler,
+    int index,
+  ) async {
+    try {
+      await handler.customAction('removeQueueItem', {'index': index});
+      ref.invalidate(activePlaybackPlaylistIdProvider);
+    } on RangeError {
+      if (context.mounted) {
+        _showMessage(context, 'That queue item is no longer available.');
+      }
+    } on DatabaseException {
+      if (context.mounted) {
+        _showMessage(context, 'The queue could not be saved.');
+      }
+    }
+  }
+
+  Future<void> _moveItem(
+    BuildContext context,
+    AudioHandler handler,
+    int fromIndex,
+    int toIndex,
+  ) async {
+    try {
+      await handler.customAction('moveQueueItem', {
+        'fromIndex': fromIndex,
+        'toIndex': toIndex,
+      });
+    } on RangeError {
+      if (context.mounted) {
+        _showMessage(context, 'That queue item is no longer available.');
+      }
+    } on DatabaseException {
+      if (context.mounted) {
+        _showMessage(context, 'The queue could not be saved.');
+      }
+    }
+  }
+
+  void _showMessage(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 }

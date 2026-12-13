@@ -122,38 +122,98 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
                   stream: widget.handler.playbackState,
                   initialData: widget.handler.playbackState.value,
                   builder: (context, stateSnapshot) {
-                    final isPlaying = stateSnapshot.data?.playing ?? false;
-                    return Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    final playbackState = stateSnapshot.data;
+                    final isPlaying = playbackState?.playing ?? false;
+                    final repeatMode =
+                        playbackState?.repeatMode ??
+                        AudioServiceRepeatMode.none;
+                    final shuffleEnabled =
+                        playbackState?.shuffleMode ==
+                        AudioServiceShuffleMode.all;
+                    return Column(
                       children: [
-                        IconButton(
-                          tooltip: 'Previous track',
-                          onPressed: () =>
-                              unawaited(widget.handler.skipToPrevious()),
-                          icon: const Icon(Icons.skip_previous),
-                          iconSize: 36,
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            IconButton(
+                              tooltip: 'Previous track',
+                              onPressed: () =>
+                                  unawaited(widget.handler.skipToPrevious()),
+                              icon: const Icon(Icons.skip_previous),
+                              iconSize: 36,
+                            ),
+                            const SizedBox(width: 24),
+                            FilledButton(
+                              onPressed: isPlaying
+                                  ? () => unawaited(widget.handler.pause())
+                                  : () => unawaited(widget.handler.play()),
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(72, 72),
+                                shape: const CircleBorder(),
+                              ),
+                              child: Icon(
+                                isPlaying ? Icons.pause : Icons.play_arrow,
+                                size: 36,
+                              ),
+                            ),
+                            const SizedBox(width: 24),
+                            IconButton(
+                              tooltip: 'Next track',
+                              onPressed: () =>
+                                  unawaited(widget.handler.skipToNext()),
+                              icon: const Icon(Icons.skip_next),
+                              iconSize: 36,
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 24),
-                        FilledButton(
-                          onPressed: isPlaying
-                              ? () => unawaited(widget.handler.pause())
-                              : () => unawaited(widget.handler.play()),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(72, 72),
-                            shape: const CircleBorder(),
-                          ),
-                          child: Icon(
-                            isPlaying ? Icons.pause : Icons.play_arrow,
-                            size: 36,
-                          ),
-                        ),
-                        const SizedBox(width: 24),
-                        IconButton(
-                          tooltip: 'Next track',
-                          onPressed: () =>
-                              unawaited(widget.handler.skipToNext()),
-                          icon: const Icon(Icons.skip_next),
-                          iconSize: 36,
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            IconButton(
+                              tooltip: switch (repeatMode) {
+                                AudioServiceRepeatMode.none => 'Repeat off',
+                                AudioServiceRepeatMode.all ||
+                                AudioServiceRepeatMode.group => 'Repeat all',
+                                AudioServiceRepeatMode.one => 'Repeat one',
+                              },
+                              isSelected:
+                                  repeatMode != AudioServiceRepeatMode.none,
+                              onPressed: () {
+                                final nextMode = switch (repeatMode) {
+                                  AudioServiceRepeatMode.none =>
+                                    AudioServiceRepeatMode.all,
+                                  AudioServiceRepeatMode.all ||
+                                  AudioServiceRepeatMode.group =>
+                                    AudioServiceRepeatMode.one,
+                                  AudioServiceRepeatMode.one =>
+                                    AudioServiceRepeatMode.none,
+                                };
+                                unawaited(
+                                  widget.handler.setRepeatMode(nextMode),
+                                );
+                              },
+                              icon: Icon(
+                                repeatMode == AudioServiceRepeatMode.one
+                                    ? Icons.repeat_one
+                                    : Icons.repeat,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: shuffleEnabled
+                                  ? 'Turn shuffle off'
+                                  : 'Turn shuffle on',
+                              isSelected: shuffleEnabled,
+                              onPressed: () => unawaited(
+                                widget.handler.setShuffleMode(
+                                  shuffleEnabled
+                                      ? AudioServiceShuffleMode.none
+                                      : AudioServiceShuffleMode.all,
+                                ),
+                              ),
+                              icon: const Icon(Icons.shuffle),
+                            ),
+                          ],
                         ),
                       ],
                     );

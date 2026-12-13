@@ -20,6 +20,7 @@ final audioHandlerProvider = FutureProvider<AudioHandler>((ref) async {
       notificationColor: AppColors.deepTeal,
     ),
   );
+  await handler.customAction('restoreQueue');
 
   final noisySubscription = session.becomingNoisyEventStream.listen((_) {
     unawaited(handler.pause());

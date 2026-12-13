@@ -58,6 +58,52 @@ class TrackRepository {
     return tracks;
   }
 
+  Future<List<MusicTrack>> getTracksByIds(List<int> ids) async {
+    if (ids.isEmpty) {
+      return const [];
+    }
+
+    final placeholders = List.filled(ids.toSet().length, '?').join(', ');
+    final uniqueIds = ids.toSet().toList(growable: false);
+    final rows = await (await _database.database).rawQuery('''
+      SELECT tracks.*,
+             artists.name AS artist_name,
+             albums.title AS album_title
+      FROM tracks
+      LEFT JOIN artists ON artists.id = tracks.artist_id
+      LEFT JOIN albums ON albums.id = tracks.album_id
+      WHERE tracks.id IN ($placeholders) AND tracks.deleted_at IS NULL
+      ''', uniqueIds);
+    final byId = <int, MusicTrack>{};
+    for (final row in rows) {
+      final track = _fromRow(row);
+      final available = await File(track.localPath).exists();
+      if (available != track.isAvailable) {
+        await _setFileStatus(track.id, available ? 'available' : 'missing');
+        byId[track.id] = MusicTrack(
+          id: track.id,
+          syncId: track.syncId,
+          storageKey: track.storageKey,
+          localPath: track.localPath,
+          title: track.title,
+          fileStatus: available ? 'available' : 'missing',
+          contentSha256: track.contentSha256,
+          artist: track.artist,
+          album: track.album,
+          durationMs: track.durationMs,
+          trackNumber: track.trackNumber,
+          discNumber: track.discNumber,
+        );
+      } else {
+        byId[track.id] = track;
+      }
+    }
+    return ids
+        .map((id) => byId[id])
+        .whereType<MusicTrack>()
+        .toList(growable: false);
+  }
+
   Future<MusicTrack?> findByContentHash(String hash) async {
     final rows = await (await _database.database).rawQuery(
       '''
