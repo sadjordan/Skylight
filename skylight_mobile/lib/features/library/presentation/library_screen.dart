@@ -1,0 +1,254 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:skylight_mobile/core/providers/app_providers.dart';
+import 'package:skylight_mobile/features/library/application/local_music_library.dart';
+import 'package:skylight_mobile/features/library/domain/music_track.dart';
+import 'package:skylight_mobile/features/player/application/audio_handler_provider.dart';
+import 'package:skylight_mobile/shared/widgets/feature_not_ready_state.dart';
+import 'package:sqflite/sqflite.dart';
+
+class LibraryScreen extends ConsumerStatefulWidget {
+  const LibraryScreen({super.key});
+
+  @override
+  ConsumerState<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+class _LibraryScreenState extends ConsumerState<LibraryScreen> {
+  bool _isImporting = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tracks = ref.watch(libraryTracksProvider);
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Music on this device',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              FilledButton.icon(
+                onPressed: _isImporting ? null : _importAudio,
+                icon: _isImporting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.add),
+                label: Text(_isImporting ? 'Importing' : 'Import music'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: tracks.when(
+            data: (items) => items.isEmpty
+                ? const FeatureNotReadyState(
+                    icon: Icons.library_music_outlined,
+                    title: 'Your library is empty',
+                    description: 'Import audio files from your device to start listening.',
+                  )
+                : _TrackList(tracks: items, onPlay: _playTrack),
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (_, _) => Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('The music library could not be loaded.'),
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: () => ref.invalidate(libraryTracksProvider),
+                    child: const Text('Try again'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _importAudio() async {
+    setState(() => _isImporting = true);
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: LocalMusicLibrary.supportedExtensions.toList(),
+        allowMultiple: true,
+        withData: false,
+      );
+      if (result == null || result.files.isEmpty) {
+        return;
+      }
+
+      final files = result.files
+          .map((pickedFile) {
+            final filePath = pickedFile.path;
+            if (filePath == null) {
+              throw const FormatException(
+                'The selected audio file could not be accessed.',
+              );
+            }
+            return File(filePath);
+          })
+          .toList(growable: false);
+
+      final library = await ref.read(localMusicLibraryProvider.future);
+      final summary = await library.importFiles(files);
+      ref.invalidate(libraryTracksProvider);
+      if (mounted) {
+        _showMessage(_summaryMessage(summary));
+      }
+    } on PlatformException {
+      if (mounted) {
+        _showMessage('The file picker could not open. Please try again.');
+      }
+    } on FormatException catch (error) {
+      if (mounted) {
+        _showMessage(error.message);
+      }
+    } on FileSystemException {
+      if (mounted) {
+        _showMessage('A selected file could not be read or copied.');
+      }
+    } on DatabaseException {
+      if (mounted) {
+        _showMessage('The library could not save the imported track.');
+      }
+    } on StateError {
+      if (mounted) {
+        _showMessage('The selected file could not be safely imported.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isImporting = false);
+      }
+    }
+  }
+
+  Future<void> _playTrack(List<MusicTrack> tracks, int index) async {
+    try {
+      final handler = await ref.read(audioHandlerProvider.future);
+      await handler.customAction('playTracks', {
+        'tracks': tracks.map(_trackMessage).toList(growable: false),
+        'initialIndex': index,
+      });
+    } on PlatformException {
+      if (mounted) {
+        _showMessage('Playback could not start. Check the audio file.');
+      }
+    } on PlayerException catch (error) {
+      if (mounted) {
+        _showMessage(error.message ?? 'Playback could not start.');
+      }
+    } on DatabaseException {
+      if (mounted) {
+        _showMessage('Playback could not save the listening event.');
+      }
+    }
+  }
+
+  Map<String, Object?> _trackMessage(MusicTrack track) {
+    return {
+      'id': track.id,
+      'syncId': track.syncId,
+      'storageKey': track.storageKey,
+      'localPath': track.localPath,
+      'title': track.title,
+      'fileStatus': track.fileStatus,
+      'contentSha256': track.contentSha256,
+      'artist': track.artist,
+      'album': track.album,
+      'durationMs': track.durationMs,
+      'trackNumber': track.trackNumber,
+      'discNumber': track.discNumber,
+    };
+  }
+
+  String _summaryMessage(ImportSummary summary) {
+    final parts = <String>[];
+    if (summary.imported > 0) {
+      parts.add('Imported ${summary.imported}');
+    }
+    if (summary.restored > 0) {
+      parts.add('restored ${summary.restored}');
+    }
+    if (summary.duplicates > 0) {
+      parts.add('skipped ${summary.duplicates} exact duplicate(s)');
+    }
+    if (summary.metadataFallbacks > 0) {
+      parts.add(
+        '${summary.metadataFallbacks} file(s) used their file name as the title',
+      );
+    }
+    return parts.isEmpty
+        ? 'No new audio files were imported.'
+        : '${parts.join('; ')}.';
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+class _TrackList extends StatelessWidget {
+  const _TrackList({required this.tracks, required this.onPlay});
+
+  final List<MusicTrack> tracks;
+  final Future<void> Function(List<MusicTrack>, int) onPlay;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+      itemCount: tracks.length,
+      separatorBuilder: (_, _) => const Divider(height: 1, indent: 72),
+      itemBuilder: (context, index) {
+        final track = tracks[index];
+        return ListTile(
+          leading: CircleAvatar(
+            backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
+            foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
+            child: const Icon(Icons.music_note),
+          ),
+          title: Text(
+            track.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            track.artist ?? track.album ?? 'Unknown artist',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: track.isAvailable
+              ? IconButton(
+                  tooltip: 'Play ${track.title}',
+                  onPressed: () => onPlay(tracks, index),
+                  icon: const Icon(Icons.play_arrow),
+                )
+              : const Tooltip(
+                  message: 'Audio file is missing',
+                  child: Icon(Icons.error_outline),
+                ),
+          onTap: track.isAvailable ? () => onPlay(tracks, index) : null,
+        );
+      },
+    );
+  }
+}

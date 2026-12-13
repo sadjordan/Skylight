@@ -38,7 +38,11 @@ Future features:
 
 - Discord bot implementation
 
-- Mobile app with bluetooth-enabled or network-enabled syncing with my laptop
+- Mobile app with phone-to-terminal syncing
+    - Sync the song catalogue and audio files between the Flutter app and Python terminal player
+    - Sync listening history in both directions without duplicating playback events
+    - Use stable song identities and audio content hashes so device-specific file paths are not treated as song identity
+    - Choose and document a sync transport and conflict policy before implementing sync; no cloud service is assumed
     - QR-code based song sharing (for fun)
 
 - Quality of Life and other improvements:
