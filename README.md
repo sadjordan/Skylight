@@ -51,6 +51,7 @@ Future features:
     - Auto-pause upon output device change (eg. headphones disconnect)
     - Play again x times
     - Play all songs by an artist
+    - Like and dislike songs
     - 
 
 - Recap/stats
