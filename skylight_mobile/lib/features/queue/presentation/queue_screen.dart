@@ -30,13 +30,16 @@ class QueueScreen extends ConsumerWidget {
                 );
               }
 
-              return StreamBuilder<PlaybackState>(
-                stream: handler.playbackState,
-                initialData: handler.playbackState.value,
+              return StreamBuilder<int?>(
+                stream: handler.playbackState
+                    .map((state) => state.queueIndex)
+                    .distinct(),
+                initialData: handler.playbackState.value.queueIndex,
                 builder: (context, playbackSnapshot) {
-                  final currentIndex = playbackSnapshot.data?.queueIndex;
+                  final currentIndex = playbackSnapshot.data;
                   return ReorderableListView.builder(
                     padding: const EdgeInsets.symmetric(vertical: 8),
+                    itemExtent: 73,
                     itemCount: queue.length,
                     itemBuilder: (context, index) {
                       final item = queue[index];

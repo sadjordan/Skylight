@@ -17,6 +17,19 @@ class TrackRepository {
   final Directory _musicDirectory;
   static const _uuid = Uuid();
 
+  Future<Set<String>> _listExistingFilenames() async {
+    if (!await _musicDirectory.exists()) {
+      return const {};
+    }
+    final names = <String>{};
+    await for (final entity in _musicDirectory.list(followLinks: false)) {
+      if (entity is File) {
+        names.add(path.basename(entity.path));
+      }
+    }
+    return names;
+  }
+
   Future<List<MusicTrack>> getTracks() async {
     final rows = await (await _database.database).rawQuery('''
       SELECT tracks.*,
@@ -29,10 +42,11 @@ class TrackRepository {
       ORDER BY tracks.normalized_title, tracks.id
     ''');
 
+    final existingFiles = await _listExistingFilenames();
     final tracks = <MusicTrack>[];
     for (final row in rows) {
       final track = _fromRow(row);
-      final available = await File(track.localPath).exists();
+      final available = existingFiles.contains(path.basename(track.storageKey));
       if (available != track.isAvailable) {
         await _setFileStatus(track.id, available ? 'available' : 'missing');
         tracks.add(
@@ -74,10 +88,11 @@ class TrackRepository {
       LEFT JOIN albums ON albums.id = tracks.album_id
       WHERE tracks.id IN ($placeholders) AND tracks.deleted_at IS NULL
       ''', uniqueIds);
+    final existingFiles = await _listExistingFilenames();
     final byId = <int, MusicTrack>{};
     for (final row in rows) {
       final track = _fromRow(row);
-      final available = await File(track.localPath).exists();
+      final available = existingFiles.contains(path.basename(track.storageKey));
       if (available != track.isAvailable) {
         await _setFileStatus(track.id, available ? 'available' : 'missing');
         byId[track.id] = MusicTrack(

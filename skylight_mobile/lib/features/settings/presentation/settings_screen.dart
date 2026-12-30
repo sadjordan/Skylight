@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:skylight_mobile/core/providers/app_providers.dart';
 import 'package:skylight_mobile/features/lyrics/application/lyrics_auto_fetch_controller.dart';
+import 'package:skylight_mobile/features/settings/application/reduce_motion_controller.dart';
 import 'package:skylight_mobile/features/settings/application/theme_mode_controller.dart';
 import 'package:skylight_mobile/features/statistics/presentation/statistics_screen.dart';
 
@@ -13,6 +14,8 @@ class SettingsScreen extends ConsumerWidget {
     final themeMode = ref.watch(themeModeProvider).asData?.value;
     final autoFetchLyrics =
         ref.watch(lyricsAutoFetchProvider).asData?.value ?? false;
+    final reduceMotion =
+        ref.watch(reduceMotionProvider).asData?.value ?? false;
     final lyricsCounts = ref.watch(lyricsStatusCountsProvider).asData?.value;
 
     return ListView(
@@ -50,6 +53,18 @@ class SettingsScreen extends ConsumerWidget {
                 Text(
                   'Your choice is saved on this device.',
                   style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const Divider(height: 24),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Reduce animations & effects'),
+                  subtitle: const Text(
+                    'Disables page transitions, ripples, and animations for smoother performance on older devices.',
+                  ),
+                  value: reduceMotion,
+                  onChanged: (enabled) {
+                    ref.read(reduceMotionProvider.notifier).setEnabled(enabled);
+                  },
                 ),
               ],
             ),

@@ -28,7 +28,11 @@ class SkylightAudioHandler extends BaseAudioHandler with SeekHandler {
     );
     _positionPersistenceTimer = Timer.periodic(
       const Duration(seconds: 5),
-      (_) => _persistQueuePosition(),
+      (_) {
+        if (_player.playing) {
+          _persistQueuePosition();
+        }
+      },
     );
   }
 

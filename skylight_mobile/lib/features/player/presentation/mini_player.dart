@@ -22,11 +22,13 @@ class MiniPlayer extends ConsumerWidget {
               if (item == null) {
                 return const SizedBox.shrink();
               }
-              return StreamBuilder<PlaybackState>(
-                stream: handler.playbackState,
-                initialData: handler.playbackState.value,
+              return StreamBuilder<bool>(
+                stream: handler.playbackState
+                    .map((state) => state.playing)
+                    .distinct(),
+                initialData: handler.playbackState.value.playing,
                 builder: (context, playbackSnapshot) {
-                  final playback = playbackSnapshot.data;
+                  final isPlaying = playbackSnapshot.data ?? false;
                   return Material(
                     color: Theme.of(context).colorScheme.secondaryContainer,
                     child: InkWell(
@@ -72,16 +74,12 @@ class MiniPlayer extends ConsumerWidget {
                               ),
                             ),
                             IconButton(
-                              tooltip: playback?.playing == true
-                                  ? 'Pause'
-                                  : 'Play',
-                              onPressed: playback?.playing == true
+                              tooltip: isPlaying ? 'Pause' : 'Play',
+                              onPressed: isPlaying
                                   ? () => unawaited(handler.pause())
                                   : () => unawaited(handler.play()),
                               icon: Icon(
-                                playback?.playing == true
-                                    ? Icons.pause
-                                    : Icons.play_arrow,
+                                isPlaying ? Icons.pause : Icons.play_arrow,
                               ),
                             ),
                             IconButton(

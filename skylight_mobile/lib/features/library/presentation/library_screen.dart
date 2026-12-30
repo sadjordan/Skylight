@@ -24,6 +24,21 @@ class LibraryScreen extends ConsumerStatefulWidget {
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   bool _isImporting = false;
   String _searchQuery = '';
+  List<MusicTrack>? _lastSourceTracks;
+  String? _lastSearchQuery;
+  List<MusicTrack> _cachedVisibleTracks = const [];
+
+  List<MusicTrack> _getVisibleTracks(List<MusicTrack> items) {
+    if (identical(_lastSourceTracks, items) &&
+        _lastSearchQuery == _searchQuery) {
+      return _cachedVisibleTracks;
+    }
+    final result = TrackTitleSearch.search(items, _searchQuery);
+    _lastSourceTracks = items;
+    _lastSearchQuery = _searchQuery;
+    _cachedVisibleTracks = result;
+    return result;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -89,10 +104,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       'Import audio files from your device to start listening.',
                 );
               }
-              final visibleTracks = TrackTitleSearch.search(
-                items,
-                _searchQuery,
-              );
+              final visibleTracks = _getVisibleTracks(items);
               if (visibleTracks.isEmpty) {
                 return const FeatureNotReadyState(
                   icon: Icons.search_off,
@@ -312,76 +324,94 @@ class _TrackList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView.separated(
+    final playableTracks = tracks
+        .where((item) => item.isAvailable)
+        .toList(growable: false);
+    final playableIndexById = <int, int>{
+      for (var i = 0; i < playableTracks.length; i++) playableTracks[i].id: i,
+    };
+
+    return ListView.builder(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+      itemExtent: 73,
       itemCount: visibleTracks.length,
-      separatorBuilder: (_, _) => const Divider(height: 1, indent: 72),
       itemBuilder: (context, index) {
         final track = visibleTracks[index];
-        final playableTracks = tracks
-            .where((item) => item.isAvailable)
-            .toList(growable: false);
-        final playableIndex = playableTracks.indexWhere(
-          (item) => item.id == track.id,
-        );
-        return ListTile(
-          leading: CircleAvatar(
-            backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
-            foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
-            child: const Icon(Icons.music_note),
-          ),
-          title: Text(
-            track.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(
-            track.artist ?? track.album ?? 'Unknown artist',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: track.isAvailable
-              ? PopupMenuButton<String>(
-                  tooltip: 'Actions for ${track.title}',
-                  onSelected: (action) {
-                    switch (action) {
-                      case 'play':
-                        if (playableIndex >= 0) {
-                          unawaited(onPlay(playableTracks, playableIndex));
-                        }
-                      case 'queue':
-                        unawaited(onAddToQueue(track));
-                      case 'playlist':
-                        final playlistSyncId = selectedPlaylistSyncId;
-                        if (playlistSyncId != null) {
-                          unawaited(onAddToPlaylist(track, playlistSyncId));
-                        }
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    const PopupMenuItem(
-                      value: 'play',
-                      child: Text('Play from here'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'queue',
-                      child: Text('Add to queue'),
-                    ),
-                    if (selectedPlaylistSyncId != null)
-                      const PopupMenuItem(
-                        value: 'playlist',
-                        child: Text('Add to selected playlist'),
-                      ),
-                  ],
-                  child: const Icon(Icons.more_vert),
-                )
-              : const Tooltip(
-                  message: 'Audio file is missing',
-                  child: Icon(Icons.error_outline),
+        final playableIndex = playableIndexById[track.id] ?? -1;
+        return Column(
+          children: [
+            Expanded(
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: Theme.of(
+                    context,
+                  ).colorScheme.secondaryContainer,
+                  foregroundColor: Theme.of(
+                    context,
+                  ).colorScheme.onSecondaryContainer,
+                  child: const Icon(Icons.music_note),
                 ),
-          onTap: track.isAvailable
-              ? () => onPlay(playableTracks, playableIndex)
-              : null,
+                title: Text(
+                  track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  track.artist ?? track.album ?? 'Unknown artist',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: track.isAvailable
+                    ? PopupMenuButton<String>(
+                        tooltip: 'Actions for ${track.title}',
+                        onSelected: (action) {
+                          switch (action) {
+                            case 'play':
+                              if (playableIndex >= 0) {
+                                unawaited(
+                                  onPlay(playableTracks, playableIndex),
+                                );
+                              }
+                            case 'queue':
+                              unawaited(onAddToQueue(track));
+                            case 'playlist':
+                              final playlistSyncId = selectedPlaylistSyncId;
+                              if (playlistSyncId != null) {
+                                unawaited(
+                                  onAddToPlaylist(track, playlistSyncId),
+                                );
+                              }
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          const PopupMenuItem(
+                            value: 'play',
+                            child: Text('Play from here'),
+                          ),
+                          const PopupMenuItem(
+                            value: 'queue',
+                            child: Text('Add to queue'),
+                          ),
+                          if (selectedPlaylistSyncId != null)
+                            const PopupMenuItem(
+                              value: 'playlist',
+                              child: Text('Add to selected playlist'),
+                            ),
+                        ],
+                        child: const Icon(Icons.more_vert),
+                      )
+                    : const Tooltip(
+                        message: 'Audio file is missing',
+                        child: Icon(Icons.error_outline),
+                      ),
+                onTap: track.isAvailable
+                    ? () => onPlay(playableTracks, playableIndex)
+                    : null,
+              ),
+            ),
+            if (index < visibleTracks.length - 1)
+              const Divider(height: 1, indent: 72),
+          ],
         );
       },
     );
