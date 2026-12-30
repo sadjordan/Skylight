@@ -8,6 +8,8 @@ import 'package:skylight_mobile/core/providers/app_providers.dart';
 import 'package:skylight_mobile/features/albums/domain/album.dart';
 import 'package:skylight_mobile/features/library/domain/music_track.dart';
 import 'package:skylight_mobile/features/player/application/audio_handler_provider.dart';
+import 'package:skylight_mobile/shared/utils/duration_format.dart';
+import 'package:skylight_mobile/shared/utils/snackbar.dart';
 import 'package:skylight_mobile/shared/widgets/feature_not_ready_state.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -96,7 +98,7 @@ class _AlbumsViewState extends ConsumerState<AlbumsView> {
     try {
       final handler = await ref.read(audioHandlerProvider.future);
       await handler.customAction('playTracks', {
-        'tracks': playable.map(_trackMessage).toList(growable: false),
+        'tracks': playable.map((t) => t.toPayload()).toList(growable: false),
         'initialIndex': playableIndex >= 0 ? playableIndex : 0,
       });
     } on PlatformException {
@@ -110,9 +112,7 @@ class _AlbumsViewState extends ConsumerState<AlbumsView> {
 
   void _showMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+    showAppSnackBar(context, message);
   }
 
   static Album? _findAlbum(List<Album> items, int? albumId) {
@@ -122,21 +122,6 @@ class _AlbumsViewState extends ConsumerState<AlbumsView> {
     }
     return null;
   }
-
-  static Map<String, Object?> _trackMessage(MusicTrack track) => {
-    'id': track.id,
-    'syncId': track.syncId,
-    'storageKey': track.storageKey,
-    'localPath': track.localPath,
-    'title': track.title,
-    'fileStatus': track.fileStatus,
-    'contentSha256': track.contentSha256,
-    'artist': track.artist,
-    'album': track.album,
-    'durationMs': track.durationMs,
-    'trackNumber': track.trackNumber,
-    'discNumber': track.discNumber,
-  };
 }
 
 class _AlbumDetailsCard extends ConsumerWidget {
@@ -164,7 +149,7 @@ class _AlbumDetailsCard extends ConsumerWidget {
             Text(
               '${album.artistName ?? 'Unknown artist'}'
               '${album.releaseYear != null ? ' · ${album.releaseYear}' : ''}'
-              ' · ${album.trackCount} tracks · ${_formatDuration(album.durationMs)}',
+              ' · ${album.trackCount} tracks · ${formatDurationHm(album.durationMs)}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
@@ -208,12 +193,5 @@ class _AlbumDetailsCard extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  static String _formatDuration(int milliseconds) {
-    final totalMinutes = milliseconds ~/ Duration.millisecondsPerMinute;
-    final hours = totalMinutes ~/ 60;
-    final minutes = totalMinutes % 60;
-    return hours == 0 ? '${minutes}m' : '${hours}h ${minutes}m';
   }
 }

@@ -11,6 +11,7 @@ import 'package:skylight_mobile/features/library/application/local_music_library
 import 'package:skylight_mobile/features/library/application/track_title_search.dart';
 import 'package:skylight_mobile/features/library/domain/music_track.dart';
 import 'package:skylight_mobile/features/player/application/audio_handler_provider.dart';
+import 'package:skylight_mobile/shared/utils/snackbar.dart';
 import 'package:skylight_mobile/shared/widgets/feature_not_ready_state.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -203,7 +204,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     try {
       final handler = await ref.read(audioHandlerProvider.future);
       await handler.customAction('playTracks', {
-        'tracks': tracks.map(_trackMessage).toList(growable: false),
+        'tracks': tracks.map((t) => t.toPayload()).toList(growable: false),
         'initialIndex': index,
       });
       ref.invalidate(activePlaybackPlaylistIdProvider);
@@ -226,7 +227,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     try {
       final handler = await ref.read(audioHandlerProvider.future);
       await handler.customAction('addQueueTrack', {
-        'track': _trackMessage(track),
+        'track': track.toPayload(),
       });
       ref.invalidate(activePlaybackPlaylistIdProvider);
       if (mounted) {
@@ -260,23 +261,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
   }
 
-  Map<String, Object?> _trackMessage(MusicTrack track) {
-    return {
-      'id': track.id,
-      'syncId': track.syncId,
-      'storageKey': track.storageKey,
-      'localPath': track.localPath,
-      'title': track.title,
-      'fileStatus': track.fileStatus,
-      'contentSha256': track.contentSha256,
-      'artist': track.artist,
-      'album': track.album,
-      'durationMs': track.durationMs,
-      'trackNumber': track.trackNumber,
-      'discNumber': track.discNumber,
-    };
-  }
-
   String _summaryMessage(ImportSummary summary) {
     final parts = <String>[];
     if (summary.imported > 0) {
@@ -298,11 +282,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         : '${parts.join('; ')}.';
   }
 
-  void _showMessage(String message) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _showMessage(String message) => showAppSnackBar(context, message);
 }
 
 class _TrackList extends StatelessWidget {
@@ -333,7 +313,7 @@ class _TrackList extends StatelessWidget {
 
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-      itemExtent: 73,
+      itemExtent: 82,
       itemCount: visibleTracks.length,
       itemBuilder: (context, index) {
         final track = visibleTracks[index];

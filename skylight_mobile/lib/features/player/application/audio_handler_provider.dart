@@ -4,14 +4,16 @@ import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:skylight_mobile/app/theme/app_colors.dart';
+import 'package:skylight_mobile/core/providers/app_providers.dart';
 import 'package:skylight_mobile/features/player/infrastructure/skylight_audio_handler.dart';
 
 final audioHandlerProvider = FutureProvider<AudioHandler>((ref) async {
   final session = await AudioSession.instance;
   await session.configure(const AudioSessionConfiguration.music());
+  final databaseFuture = ref.watch(appDatabaseProvider.future);
 
   final handler = await AudioService.init(
-    builder: SkylightAudioHandler.new,
+    builder: () => SkylightAudioHandler(database: databaseFuture),
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'com.sadjordan.skylight_mobile.playback',
       androidNotificationChannelName: 'Skylight playback',

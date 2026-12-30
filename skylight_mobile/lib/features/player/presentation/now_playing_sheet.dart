@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:audio_service/audio_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:skylight_mobile/features/lyrics/presentation/lyrics_sheet.dart';
+import 'package:skylight_mobile/shared/utils/duration_format.dart';
 
 class NowPlayingSheet extends StatefulWidget {
   const NowPlayingSheet({required this.handler, super.key});
@@ -106,11 +107,11 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                _formatTime(
+                                formatDurationMs(
                                   Duration(milliseconds: position.round()),
                                 ),
                               ),
-                              Text(_formatTime(duration)),
+                              Text(formatDurationMs(duration)),
                             ],
                           ),
                         ),
@@ -237,11 +238,5 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
         ),
       ),
     );
-  }
-
-  String _formatTime(Duration duration) {
-    final minutes = duration.inMinutes;
-    final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$minutes:$seconds';
   }
 }

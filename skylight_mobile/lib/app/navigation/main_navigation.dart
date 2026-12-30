@@ -5,6 +5,7 @@ import 'package:skylight_mobile/features/playlists/presentation/playlists_screen
 import 'package:skylight_mobile/features/player/application/audio_handler_provider.dart';
 import 'package:skylight_mobile/features/player/presentation/mini_player.dart';
 import 'package:skylight_mobile/features/queue/presentation/queue_screen.dart';
+import 'package:skylight_mobile/features/settings/application/reduce_motion_controller.dart';
 import 'package:skylight_mobile/features/settings/presentation/settings_screen.dart';
 
 class MainNavigation extends ConsumerStatefulWidget {
@@ -57,9 +58,14 @@ class _MainNavigationState extends ConsumerState<MainNavigation> {
       });
     });
 
+    final reduceMotion =
+        ref.watch(reduceMotionProvider).asData?.value ?? false;
+
     return Scaffold(
       appBar: AppBar(title: Text(_destinations[_selectedIndex].label)),
-      body: IndexedStack(index: _selectedIndex, children: _pages),
+      body: reduceMotion
+          ? _pages[_selectedIndex]
+          : IndexedStack(index: _selectedIndex, children: _pages),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

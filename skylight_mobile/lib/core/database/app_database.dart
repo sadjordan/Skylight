@@ -2,9 +2,7 @@ import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
 class AppDatabase {
-  AppDatabase({required DatabaseFactory factory, required String databasePath})
-    : _factory = factory,
-      _databasePath = databasePath;
+  AppDatabase({required this._factory, required this._databasePath});
 
   static const schemaVersion = 2;
   static const filename = 'skylight_mobile.db';

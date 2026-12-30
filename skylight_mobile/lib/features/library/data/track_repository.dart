@@ -8,10 +8,9 @@ import 'package:uuid/uuid.dart';
 
 class TrackRepository {
   TrackRepository({
-    required AppDatabase database,
-    required Directory musicDirectory,
-  }) : _database = database,
-       _musicDirectory = musicDirectory;
+    required this._database,
+    required this._musicDirectory,
+  });
 
   final AppDatabase _database;
   final Directory _musicDirectory;

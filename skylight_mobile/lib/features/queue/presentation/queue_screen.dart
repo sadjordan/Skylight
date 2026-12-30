@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:skylight_mobile/core/providers/app_providers.dart';
 import 'package:skylight_mobile/features/player/application/audio_handler_provider.dart';
+import 'package:skylight_mobile/shared/utils/snackbar.dart';
 import 'package:skylight_mobile/shared/widgets/feature_not_ready_state.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -39,7 +40,7 @@ class QueueScreen extends ConsumerWidget {
                   final currentIndex = playbackSnapshot.data;
                   return ReorderableListView.builder(
                     padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemExtent: 73,
+                    itemExtent: 82,
                     itemCount: queue.length,
                     itemBuilder: (context, index) {
                       final item = queue[index];
@@ -49,7 +50,8 @@ class QueueScreen extends ConsumerWidget {
                         padding: EdgeInsets.zero,
                         child: Column(
                           children: [
-                            ListTile(
+                            Expanded(
+                              child: ListTile(
                               selected: isCurrent,
                               leading: CircleAvatar(
                                 backgroundColor: isCurrent
@@ -95,6 +97,7 @@ class QueueScreen extends ConsumerWidget {
                               ),
                               onTap: () =>
                                   unawaited(handler.skipToQueueItem(index)),
+                              ),
                             ),
                             if (index < queue.length - 1)
                               const Divider(height: 1, indent: 72),
@@ -161,9 +164,6 @@ class QueueScreen extends ConsumerWidget {
     }
   }
 
-  void _showMessage(BuildContext context, String message) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _showMessage(BuildContext context, String message) =>
+      showAppSnackBar(context, message);
 }

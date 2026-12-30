@@ -15,7 +15,9 @@ import 'package:skylight_mobile/features/statistics/data/listening_history_repos
 import 'package:sqflite/sqflite.dart';
 
 class SkylightAudioHandler extends BaseAudioHandler with SeekHandler {
-  SkylightAudioHandler() {
+  SkylightAudioHandler({Future<AppDatabase>? database})
+    : _ownsDatabase = database == null,
+      _database = database ?? AppDatabase.openDefault() {
     _subscriptions.add(
       _player.playbackEventStream.listen(_publishPlaybackState),
     );
@@ -38,7 +40,8 @@ class SkylightAudioHandler extends BaseAudioHandler with SeekHandler {
 
   final AudioPlayer _player = AudioPlayer();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
-  final Future<AppDatabase> _database = AppDatabase.openDefault();
+  final bool _ownsDatabase;
+  final Future<AppDatabase> _database;
   late final Future<ListeningHistoryRepository> _historyRepository = _database
       .then((database) => ListeningHistoryRepository(Future.value(database)));
   late final Future<QueueRepository> _queueRepository = _database.then(
@@ -143,7 +146,9 @@ class SkylightAudioHandler extends BaseAudioHandler with SeekHandler {
         _subscriptions.map((subscription) => subscription.cancel()),
       );
       await _player.dispose();
-      await (await _database).close();
+      if (_ownsDatabase) {
+        await (await _database).close();
+      }
       return null;
     }
 
@@ -627,38 +632,5 @@ class SkylightAudioHandler extends BaseAudioHandler with SeekHandler {
     LoopMode.off => AudioServiceRepeatMode.none,
   };
 
-  static MusicTrack _decodeTrack(Object? raw) {
-    if (raw is! Map) {
-      throw const FormatException('Invalid track payload.');
-    }
-    final id = raw['id'];
-    final syncId = raw['syncId'];
-    final storageKey = raw['storageKey'];
-    final localPath = raw['localPath'];
-    final title = raw['title'];
-    if (id is! int ||
-        syncId is! String ||
-        storageKey is! String ||
-        localPath is! String ||
-        title is! String) {
-      throw const FormatException('Track payload is missing required fields.');
-    }
-
-    return MusicTrack(
-      id: id,
-      syncId: syncId,
-      storageKey: storageKey,
-      localPath: localPath,
-      title: title,
-      fileStatus: raw['fileStatus'] is String
-          ? raw['fileStatus'] as String
-          : 'available',
-      contentSha256: raw['contentSha256'] as String?,
-      artist: raw['artist'] as String?,
-      album: raw['album'] as String?,
-      durationMs: raw['durationMs'] as int?,
-      trackNumber: raw['trackNumber'] as int?,
-      discNumber: raw['discNumber'] as int?,
-    );
-  }
+  static MusicTrack _decodeTrack(Object? raw) => MusicTrack.fromPayload(raw);
 }
