@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:skylight_mobile/core/providers/app_providers.dart';
+import 'package:skylight_mobile/features/albums/presentation/albums_view.dart';
 import 'package:skylight_mobile/features/library/domain/music_track.dart';
 import 'package:skylight_mobile/features/playlists/data/playlist_repository.dart';
 import 'package:skylight_mobile/features/playlists/domain/playlist.dart';
@@ -19,7 +20,11 @@ class PlaylistsScreen extends ConsumerStatefulWidget {
   ConsumerState<PlaylistsScreen> createState() => _PlaylistsScreenState();
 }
 
+enum _LibraryCollectionTab { playlists, albums }
+
 class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
+  _LibraryCollectionTab _activeTab = _LibraryCollectionTab.playlists;
+
   @override
   Widget build(BuildContext context) {
     final selectedSyncId = ref
@@ -39,20 +44,40 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  'Your playlists',
-                  style: Theme.of(context).textTheme.titleLarge,
+                child: SegmentedButton<_LibraryCollectionTab>(
+                  segments: const [
+                    ButtonSegment(
+                      value: _LibraryCollectionTab.playlists,
+                      label: Text('Playlists'),
+                    ),
+                    ButtonSegment(
+                      value: _LibraryCollectionTab.albums,
+                      label: Text('Albums'),
+                    ),
+                  ],
+                  selected: {_activeTab},
+                  onSelectionChanged: (selection) {
+                    if (selection.isNotEmpty) {
+                      setState(() => _activeTab = selection.single);
+                    }
+                  },
                 ),
               ),
-              FilledButton.icon(
-                onPressed: _createPlaylist,
-                icon: const Icon(Icons.add),
-                label: const Text('Create'),
-              ),
+              if (_activeTab == _LibraryCollectionTab.playlists) ...[
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _createPlaylist,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Create'),
+                ),
+              ],
             ],
           ),
         ),
-        Expanded(
+        if (_activeTab == _LibraryCollectionTab.albums)
+          const Expanded(child: AlbumsView())
+        else
+          Expanded(
           child: playlists.when(
             data: (items) {
               final selected = _findPlaylist(items, selectedSyncId);
@@ -190,59 +215,11 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
     }
   }
 
-  Future<_PlaylistDetails?> _editDialog({Playlist? playlist}) async {
-    final nameController = TextEditingController(text: playlist?.name ?? '');
-    final descriptionController = TextEditingController(
-      text: playlist?.description ?? '',
+  Future<_PlaylistDetails?> _editDialog({Playlist? playlist}) {
+    return showDialog<_PlaylistDetails>(
+      context: context,
+      builder: (context) => _PlaylistEditorDialog(playlist: playlist),
     );
-    try {
-      final result = await showDialog<_PlaylistDetails>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(playlist == null ? 'Create playlist' : 'Edit playlist'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameController,
-                autofocus: true,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(labelText: 'Name'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: descriptionController,
-                minLines: 2,
-                maxLines: 4,
-                decoration: const InputDecoration(
-                  labelText: 'Description (optional)',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(
-                context,
-                _PlaylistDetails(
-                  name: nameController.text,
-                  description: descriptionController.text,
-                ),
-              ),
-              child: const Text('Save'),
-            ),
-          ],
-        ),
-      );
-      return result;
-    } finally {
-      nameController.dispose();
-      descriptionController.dispose();
-    }
   }
 
   Future<void> _deletePlaylist(Playlist playlist) async {
@@ -605,6 +582,81 @@ class _AddTracksSheet extends ConsumerWidget {
             error: (_, _) =>
                 const Center(child: Text('The library could not be loaded.')),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PlaylistEditorDialog extends StatefulWidget {
+  const _PlaylistEditorDialog({this.playlist});
+
+  final Playlist? playlist;
+
+  @override
+  State<_PlaylistEditorDialog> createState() => _PlaylistEditorDialogState();
+}
+
+class _PlaylistEditorDialogState extends State<_PlaylistEditorDialog> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _descriptionController;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.playlist?.name ?? '');
+    _descriptionController = TextEditingController(
+      text: widget.playlist?.description ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _descriptionController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        widget.playlist == null ? 'Create playlist' : 'Edit playlist',
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _nameController,
+            autofocus: true,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'Name'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _descriptionController,
+            minLines: 2,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: 'Description (optional)',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            _PlaylistDetails(
+              name: _nameController.text,
+              description: _descriptionController.text,
+            ),
+          ),
+          child: const Text('Save'),
         ),
       ],
     );

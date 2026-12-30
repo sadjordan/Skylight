@@ -34,7 +34,7 @@ void main() {
     );
     final tableNames = tables.map((row) => row['name']).toSet();
 
-    expect(AppDatabase.schemaVersion, 1);
+    expect(AppDatabase.schemaVersion, 2);
     expect(
       tableNames,
       containsAll({
@@ -46,6 +46,7 @@ void main() {
         'queue_entries',
         'app_settings',
         'listening_events',
+        'track_lyrics',
       }),
     );
     expect(

@@ -18,6 +18,8 @@ final audioHandlerProvider = FutureProvider<AudioHandler>((ref) async {
       androidNotificationChannelDescription:
           'Controls for local music playback',
       notificationColor: AppColors.deepTeal,
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: true,
     ),
   );
   await handler.customAction('restoreQueue');

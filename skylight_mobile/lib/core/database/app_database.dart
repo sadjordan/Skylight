@@ -6,12 +6,13 @@ class AppDatabase {
     : _factory = factory,
       _databasePath = databasePath;
 
-  static const schemaVersion = 1;
+  static const schemaVersion = 2;
   static const filename = 'skylight_mobile.db';
   static const selectedEditingPlaylistSetting =
       'selected_playlist_for_editing_sync_id';
   static const activePlaybackPlaylistSetting =
       'active_playback_playlist_sync_id';
+  static const lyricsAutoFetchSetting = 'lyrics_auto_fetch_enabled';
 
   final DatabaseFactory _factory;
   final String _databasePath;
@@ -34,7 +35,7 @@ class AppDatabase {
         onConfigure: (database) async {
           await database.execute('PRAGMA foreign_keys = ON');
         },
-        onCreate: _createV1,
+        onCreate: _onCreate,
         onUpgrade: _upgrade,
       ),
     );
@@ -106,6 +107,13 @@ class AppDatabase {
     }
   }
 
+  Future<void> _onCreate(Database database, int version) async {
+    await _createV1(database, 1);
+    if (version >= 2) {
+      await _createV2(database);
+    }
+  }
+
   Future<void> _upgrade(
     Database database,
     int oldVersion,
@@ -115,12 +123,28 @@ class AppDatabase {
       switch (version) {
         case 1:
           await _createV1(database, version);
+        case 2:
+          await _createV2(database);
         default:
           throw StateError(
             'No database migration exists for version $version.',
           );
       }
     }
+  }
+
+  Future<void> _createV2(Database database) async {
+    await database.execute('''
+      CREATE TABLE track_lyrics (
+        track_id INTEGER PRIMARY KEY,
+        plain_lyrics TEXT,
+        source TEXT,
+        status TEXT NOT NULL
+          CHECK (status IN ('found', 'not_found', 'error')),
+        fetched_at TEXT NOT NULL,
+        FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+      )
+    ''');
   }
 
   Future<void> _createV1(Database database, int version) async {

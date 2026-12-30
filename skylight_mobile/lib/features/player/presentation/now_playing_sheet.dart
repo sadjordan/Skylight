@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:skylight_mobile/features/lyrics/presentation/lyrics_sheet.dart';
 
 class NowPlayingSheet extends StatefulWidget {
   const NowPlayingSheet({required this.handler, super.key});
@@ -212,6 +213,16 @@ class _NowPlayingSheetState extends State<NowPlayingSheet> {
                                 ),
                               ),
                               icon: const Icon(Icons.shuffle),
+                            ),
+                            IconButton(
+                              tooltip: 'Lyrics',
+                              onPressed: () => showModalBottomSheet<void>(
+                                context: context,
+                                isScrollControlled: true,
+                                useSafeArea: true,
+                                builder: (_) => LyricsSheet(mediaItem: item),
+                              ),
+                              icon: const Icon(Icons.lyrics_outlined),
                             ),
                           ],
                         ),
